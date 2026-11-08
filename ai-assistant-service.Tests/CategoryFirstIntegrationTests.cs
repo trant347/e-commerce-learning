@@ -115,8 +115,8 @@ public partial class CategoryFirstIntegrationTests
         var model = new RecordingChat(round => round switch
         {
             1 => Answer(NoFilters),
-            >= 2 and <= 7 => Calls($"repeat-{round}", "search_task_masters"),
-            8 => Answer("No providers found."),
+            2 => Calls("repeat", "search_task_masters"),
+            3 => Answer("No providers found."),
             _ => throw new InvalidOperationException("Budget exceeded")
         });
         var search = new RecordingTool("search_task_masters", "[]");
@@ -125,7 +125,7 @@ public partial class CategoryFirstIntegrationTests
             new ChatRequest { Message = "Find a carpenter" }, Context, CancellationToken.None);
 
         Assert.Equal(1, search.Calls);
-        Assert.Equal(8, model.Requests.Count);
+        Assert.Equal(3, model.Requests.Count);
         Assert.Null(model.Requests[^1].Tools);
         Assert.Equal("No providers found.", response.Answer);
     }
@@ -1092,8 +1092,7 @@ public partial class CategoryFirstIntegrationTests
         var model = SearchChat(round => round switch
         {
             1 => Answer(NoFilters),
-            >= 2 and <= 6 => Calls($"booking-{round}", "get_bookings"),
-            7 => Answer("No providers found. Your bookings were checked."),
+            2 => Answer("No providers found. I have not checked your bookings."),
             _ => throw new InvalidOperationException("Round budget exceeded")
         });
         var booking = new RecordingTool("get_bookings", "{}");
@@ -1104,18 +1103,17 @@ public partial class CategoryFirstIntegrationTests
             Context, CancellationToken.None);
 
         Assert.Equal(2, jev.Calls);
-        Assert.Equal(8, model.Requests.Count);
-        Assert.Equal(5, booking.Calls);
+        Assert.Equal(3, model.Requests.Count);
+        Assert.Equal(0, booking.Calls);
         Assert.Equal(1, search.Calls);
-        Assert.Equal(["search_task_masters", "get_bookings"], response.Sources);
-        Assert.Null(model.Requests[^1].Tools);
-        Assert.All(model.Requests.Skip(2).Take(5), request => Assert.NotNull(request.Tools));
-        Assert.Equal("No providers found. Your bookings were checked.", response.Answer);
+        Assert.Equal(["search_task_masters"], response.Sources);
+        Assert.Null(model.Requests[2].Tools);
+        Assert.Equal("No providers found. I have not checked your bookings.", response.Answer);
     }
 
     [Theory]
-    [InlineData(7)]
-    [InlineData(8)]
+    [InlineData(2)]
+    [InlineData(3)]
     public async Task SearchBudgetExhaustion_CompletesPendingToolMessagesAndUsesReservedAnswer(
         int precedingBookingRounds)
     {
@@ -1142,7 +1140,7 @@ public partial class CategoryFirstIntegrationTests
                 Context, CancellationToken.None);
 
         Assert.Equal(precedingBookingRounds, booking.Calls);
-        Assert.Equal(precedingBookingRounds == 7 ? 1 : 0, jev.Calls);
+        Assert.Equal(precedingBookingRounds == 2 ? 1 : 0, jev.Calls);
         Assert.Equal(0, search.Calls);
         Assert.Equal(0, skipped.Calls);
         Assert.Equal(precedingBookingRounds + 2, model.Requests.Count);
@@ -1189,9 +1187,9 @@ public partial class CategoryFirstIntegrationTests
     }
 
     [Fact]
-    public async Task NonSearchRequest_ReservesTenthRoundForAnswerOnly()
+    public async Task NonSearchRequest_ReservesFifthRoundForAnswerOnly()
     {
-        var model = new RecordingChat(round => round < 10
+        var model = new RecordingChat(round => round < 5
             ? Calls($"book-{round}", "get_bookings")
             : Answer("Your bookings were checked."));
         var booking = new RecordingTool("get_bookings", "{}");
@@ -1202,10 +1200,10 @@ public partial class CategoryFirstIntegrationTests
             search, booking, semanticProvider: CategorySemanticProviders.ChatModel).ChatAsync(
                 new ChatRequest { Message = "Show my bookings" }, Context, CancellationToken.None);
 
-        Assert.Equal(10, model.Requests.Count);
-        Assert.Equal(9, booking.Calls);
+        Assert.Equal(5, model.Requests.Count);
+        Assert.Equal(4, booking.Calls);
         Assert.Equal(0, search.Calls);
-        Assert.Null(model.Requests[9].Tools);
+        Assert.Null(model.Requests[4].Tools);
         Assert.Equal("Your bookings were checked.", response.Answer);
         Assert.DoesNotContain("Seeded", response.Answer, StringComparison.Ordinal);
     }

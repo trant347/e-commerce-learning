@@ -86,7 +86,7 @@ public partial class CategoryFirstIntegrationTests
                         roundTimeoutSeconds = 600,
                         requestTimeoutSeconds = 3000,
                         maxOutputTokens = 1024,
-                        maxRequestRounds = 10,
+                        maxRequestRounds = 5,
                         scope = "Live local model; fixed single-category catalog and empty search/booking fixtures; not full-stack or Jev evaluation.",
                         samples
                     }, new JsonSerializerOptions { WriteIndented = true }));

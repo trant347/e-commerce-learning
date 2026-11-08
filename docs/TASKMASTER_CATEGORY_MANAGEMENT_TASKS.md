@@ -6,7 +6,7 @@ Source: [TaskMaster Category Resolution Specification](TASKMASTER_CATEGORY_RESOL
 Multi-category extension: [TaskMaster Multi-Category Search Specification](TASKMASTER_MULTI_CATEGORY_SEARCH_SPEC.md).
 On-demand search: [implementation and remaining work](AI_SEARCH_ON_DEMAND_DISCUSSION.md).
 Its Phase 1 tasks 1-8 are implemented, including a default-off rollout gate,
-local-model comparisons, and nine working rounds plus one reserved final
+local-model comparisons, and four working rounds plus one reserved final
 answer under the shared deadline. Release approval, representative full-stack
 evaluation and Phase 2 follow-up repair remain pending. These task numbers are
 separate from the JEV and MC checklists in this file.

@@ -52,7 +52,7 @@ It defaults to `false` and takes effect when the assistant restarts.
 
 Both rich-mode paths discard model search arguments, use the captured catalog,
 allow at most one completed marketplace retrieval per request, and share the
-nine-working plus one-tool-free-final round budget and original deadline.
+four-working plus one-tool-free-final round budget and original deadline.
 Neither path falls through to unvalidated search when the catalog is unavailable.
 The flag does not authorize Jev or change its separate model/catalog/policy gates.
 

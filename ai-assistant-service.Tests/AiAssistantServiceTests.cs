@@ -168,7 +168,7 @@ public class AiAssistantServiceTests
     {
         var tool = new RecordingTool("search_task_masters", "[]");
         var client = new RecordingClient((round, _) =>
-            Task.FromResult(Calls(Enumerable.Range(0, round == 10 ? finalToolCallCount : 1)
+            Task.FromResult(Calls(Enumerable.Range(0, round == 5 ? finalToolCallCount : 1)
                 .Select(index => Call($"call-{round}-{index}", tool.Name)).ToArray())));
         var (service, _) = Service(client, [tool]);
         var response = await service.ChatAsync(new ChatRequest
@@ -178,9 +178,9 @@ public class AiAssistantServiceTests
         }, Context, CancellationToken.None);
 
         Assert.Contains("wasn't able to find a complete answer", response.Answer);
-        Assert.Equal(9, tool.CallCount);
-        Assert.Equal(10, client.Requests.Count);
-        Assert.Null(client.Requests[9].Tools);
+        Assert.Equal(4, tool.CallCount);
+        Assert.Equal(5, client.Requests.Count);
+        Assert.Null(client.Requests[4].Tools);
         Assert.Empty(response.Mentions);
     }
 
@@ -188,7 +188,7 @@ public class AiAssistantServiceTests
     public async Task ReservedFinalRound_AnswersFromCompletedToolsWithoutAnotherExecution()
     {
         var tool = new RecordingTool("search_task_masters", """[{"id":"tm-1","name":"Alice"}]""");
-        var client = new RecordingClient((round, _) => Task.FromResult(round < 10
+        var client = new RecordingClient((round, _) => Task.FromResult(round < 5
             ? Calls(Call($"call-{round}", tool.Name))
             : Answer("Found Alice.")));
         var (service, _) = Service(client, [tool]);
@@ -197,10 +197,10 @@ public class AiAssistantServiceTests
             new ChatRequest { Message = "Find someone" }, Context, CancellationToken.None);
 
         Assert.Equal("Found Alice.", response.Answer);
-        Assert.Equal(9, tool.CallCount);
-        Assert.Equal(10, client.Requests.Count);
-        Assert.All(client.Requests.Take(9), request => Assert.NotNull(request.Tools));
-        var final = client.Requests[9];
+        Assert.Equal(4, tool.CallCount);
+        Assert.Equal(5, client.Requests.Count);
+        Assert.All(client.Requests.Take(4), request => Assert.NotNull(request.Tools));
+        var final = client.Requests[4];
         Assert.Null(final.Tools);
         Assert.All(client.Requests, request => Assert.Equal(final.Token, request.Token));
         Assert.Contains(final.Messages, message =>

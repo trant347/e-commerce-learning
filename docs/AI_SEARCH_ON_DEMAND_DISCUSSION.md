@@ -335,7 +335,7 @@ but avoids category-resolution work for messages that do not need search.
 
 These counts include category-decision rounds even when Jev, rather than the
 chat model, performs them. A shared repair allowance can add one round.
-`RequestRoundBudget(MaxToolRounds)` allows nine working decision/model rounds
+`RequestRoundBudget(MaxToolRounds)` allows four working decision/model rounds
 and one reserved, tool-free final-answer round under the original request
 deadline. Category decisions, extraction, and their shared repair allowance
 spend only working rounds. Failed spending attempts do not change the counter,
@@ -369,9 +369,10 @@ concern described in `AI_HIRING_AGENT_SPEC.md`.
    user-authored evidence or a structured confirmation.
 3. When a user refers to a previous candidate, should the system refresh that
    profile, repeat search, or ask for clarification?
-4. Does representative multi-step usage justify retaining the ten-round cap
-   (nine working plus one final)? The 2026-11-08 retest raises the previous
-   five-round cap without extending deadlines or the single repair allowance.
+4. Does representative multi-step usage justify a larger round cap? The
+   2026-11-08 ten-round experiment did not fix constrained retrieval; the cap
+   was restored to five (four working plus one final). Any future increase
+   requires evidence beyond these short-request samples.
 5. Does a representative full-stack evaluation with the deployed model/catalog
    meet operator-approved quality, latency and spend limits? The separate flag
    and controlled local comparison exist; current evidence does not approve rollout.
@@ -402,7 +403,7 @@ are explicitly out of scope for that deliverable.
    the post-search reminder.)
 6. **Align budgets and deadlines.** Account for tool selection, category
    resolution, extraction, and final answer within the same request budget.
-   (Completed: nine shared working rounds plus one reserved final-answer round,
+   (Completed: four shared working rounds plus one reserved final-answer round,
    one repair allowance, safe completion of unfinished tool exchanges, and the
    original request deadline. Task 8 records the local comparison; representative
    full-stack evaluation remains required.)
@@ -491,8 +492,8 @@ the assistant, without bypassing rich-mode validation.
 At the user's request, the shared cap was increased from five to **ten**:
 nine working decision/model rounds plus one reserved tool-free final-answer
 round. The request deadline, per-round timeout, output-token limit, single
-repair allowance and search validation are unchanged. This is the current
-source-code cap; no running assistant deployment was rebuilt or switched.
+repair allowance and search validation were unchanged. This was an experiment,
+not the current cap; no running assistant deployment was rebuilt or switched.
 
 Repeated the same 40 live local Ollama requests with the same fixtures and
 alternating flow order. Added metadata-only observation of typed search
@@ -529,12 +530,17 @@ eager quality, but they provide no evidence that extra rounds fix constrained
 retrieval. Successful unfiltered retrieval, greetings and bookings remained
 5/5 in both flows.
 
-**Decision remains NO-GO.** The requested ten-round cap is retained in source
-for further evaluation; it is not a demonstrated reliability fix. Spare
-rounds do not override deterministic filter clarification or authorize extra
-repairs. Investigate filter extraction/validation rather than bypassing it.
-Longer multi-step conversations may consume the additional rounds and cost
-more, but must still fit the original deadline. The default-off gate and
+**Decision remains NO-GO.** After recording these findings, the user requested
+restoring the cap to **five**. Source code, budget regressions, current
+specifications and comparison-report metadata now use four working rounds plus
+one reserved final-answer round. The ten-round measurements above are retained
+as historical evidence; they are not relabeled as five-round measurements.
+The metadata-only search-outcome diagnostics remain available for future runs.
+
+Spare rounds did not override deterministic filter clarification or authorize
+extra repairs. Investigate filter extraction/validation rather than bypassing
+it. A larger cap could increase multi-step request cost without addressing
+these early exits. The original deadlines, default-off rollout gate and
 full-stack/model-specific approval requirements are unchanged.
 
 ### Phase 2 - Follow-up context

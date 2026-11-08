@@ -24,7 +24,7 @@ public sealed class AiAssistantService : IAiAssistantService
     private readonly bool _onDemandSearchEnabled;
 
     // Guard against infinite tool-call loops
-    private const int MaxToolRounds = 10;
+    private const int MaxToolRounds = 5;
     private const string EagerSearchSystemPrompt =
         "You are a TaskMaster marketplace assistant. Use only live tool results from this request for provider or booking claims. " +
         "Never invent provider names, rates, ratings, locations, availability or booking details. " +
