@@ -21,9 +21,17 @@ public sealed class AiAssistantService : IAiAssistantService
     private readonly CategoryCatalogSnapshotStore? _snapshots;
     private readonly ISearchOrchestrator _searchOrchestrator;
     private readonly int _historyMessageLimit;
+    private readonly bool _onDemandSearchEnabled;
 
     // Guard against infinite tool-call loops
     private const int MaxToolRounds = 5;
+    private const string EagerSearchSystemPrompt =
+        "You are a TaskMaster marketplace assistant. Use only live tool results from this request for provider or booking claims. " +
+        "Never invent provider names, rates, ratings, locations, availability or booking details. " +
+        "The application decides and locks marketplace category searches; do not select, replace or broaden a category, " +
+        "and do not present preferences as verified constraints. Present providers in the returned order without reranking or omitting them. " +
+        "If a tool returns no results, say so honestly. " +
+        "Use independent tools for booking questions; never claim a provider or booking was verified without its tool result.";
     private const string OnDemandSearchSystemPrompt =
         "You are a TaskMaster marketplace assistant. Use only live tool results from this request for provider or booking claims. " +
         "Never invent provider names, rates, ratings, locations, availability or booking details. " +
@@ -56,6 +64,7 @@ public sealed class AiAssistantService : IAiAssistantService
         _searchOrchestrator = searchOrchestrator;
         _historyMessageLimit = aiChatOptions?.Value.HistoryMessageLimit
             ?? AiChatOptions.DefaultHistoryMessageLimit;
+        _onDemandSearchEnabled = aiChatOptions?.Value.OnDemandSearchEnabled ?? false;
     }
 
     public async Task<ChatResponse> ChatAsync(
@@ -137,8 +146,11 @@ public sealed class AiAssistantService : IAiAssistantService
             string.Join(", ", _toolRegistry.All.Select(t => t.Name)));
 
         var richMode = CategoryResolutionModes.IsRichCatalogMode(_categoryOptions.Mode);
+        var onDemandSearch = richMode && _onDemandSearchEnabled;
+        telemetry.SearchFlowSelected(richMode ? onDemandSearch ? "on_demand" : "eager" : "legacy");
         var messages = richMode
-            ? new List<ChatModelMessage> { new(ChatModelRoles.System, OnDemandSearchSystemPrompt) }
+            ? new List<ChatModelMessage>
+                { new(ChatModelRoles.System, onDemandSearch ? OnDemandSearchSystemPrompt : EagerSearchSystemPrompt) }
             : new List<ChatModelMessage>(_prompt.Messages);
         var usedCallIds = messages.SelectMany(message => message.ToolCalls ?? [])
             .Select(call => call.Id).ToHashSet(StringComparer.Ordinal);
@@ -181,6 +193,41 @@ public sealed class AiAssistantService : IAiAssistantService
         const string budgetExhaustedToolResult =
             "{\"error\":\"request_budget_exhausted\",\"message\":\"This tool was not completed because the working-round budget was exhausted. Use only completed tool results and explain any incomplete work.\"}";
         const string defaultFallback = "I wasn't able to find a complete answer — the data may be unavailable or the request needs more detail. Please try rephrasing.";
+
+        if (richMode && !onDemandSearch && capturedCatalog is not null)
+        {
+            var outcome = await _searchOrchestrator.RunAsync(
+                new SearchRequestContext(
+                    request, userHistory, capturedCatalog, client,
+                    () => TimeSpan.FromSeconds(client.Profile.RequestTimeoutSeconds) - elapsed.Elapsed,
+                    budget, executionContext),
+                cancellationToken);
+            if (outcome is SearchResult.Results search)
+            {
+                marketplaceSearchExecuted = true;
+                var callId = $"catalog-search-{Guid.NewGuid():N}";
+                usedCallIds.Add(callId);
+                messages.Add(new ChatModelMessage(ChatModelRoles.Assistant, null,
+                    [new ChatModelToolCall(callId, SearchFilterGrounding.SearchToolName, search.Arguments)]));
+                var liveResult = new ChatModelMessage(ChatModelRoles.Tool, search.Content, toolCallId: callId);
+                messages.Add(liveResult);
+                executedToolMessages.Add(liveResult);
+                executedToolNames.Add(SearchFilterGrounding.SearchToolName);
+                telemetry.ToolCallCompleted(SearchFilterGrounding.SearchToolName, succeeded: true);
+                if (search.SoftPreferenceContext is not null)
+                    messages.Add(new ChatModelMessage(ChatModelRoles.User, search.SoftPreferenceContext));
+                messages.Add(new ChatModelMessage(ChatModelRoles.System,
+                    "The live search just completed using the validated category and explicit hard filters. " +
+                    "Use only these current results for provider claims. Do not present soft preferences as verified constraints " +
+                    "or claim availability. Do not call search_task_masters again for this request."));
+            }
+            else if (outcome is not SearchResult.NotApplicable)
+            {
+                if (outcome is not SearchResult.Unavailable)
+                    telemetry.Succeeded(false);
+                return SafeAnswer(model, SearchSafeAnswer(outcome));
+            }
+        }
 
         // Tool-calling loop
         for (int round = 0; ; round++)

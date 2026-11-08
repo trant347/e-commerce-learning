@@ -18,7 +18,7 @@ using Xunit;
 
 namespace ai_assistant_service.Tests;
 
-public class CategoryFirstIntegrationTests
+public partial class CategoryFirstIntegrationTests
 {
     private const string Version =
         "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -30,6 +30,124 @@ public class CategoryFirstIntegrationTests
         """;
     private const string NoFilters = """{"hard":{},"soft":[],"unsupportedHard":[]}""";
     private static readonly ToolExecutionContext Context = new("alice", ["calendar.read"], "jev-test");
+
+    [Theory]
+    [InlineData(false, 2)]
+    [InlineData(true, 3)]
+    public async Task RolloutGate_SelectsValidatedEagerOrOnDemandSearch(
+        bool enabled, int expectedChatCalls)
+    {
+        var model = new RecordingChat(round => enabled && round == 1
+            ? Calls("search", "search_task_masters", """{"category":"invented","location":"Houston, TX"}""")
+            : Answer(round == (enabled ? 2 : 1) ? Filters : "Found Alice."));
+        var jev = new RecordingJev(_ => Resolved("carpentry"));
+        var search = new RecordingTool("search_task_masters", """[{"id":"tm-1","name":"Alice"}]""");
+
+        var response = await Service(model, jev, search, onDemandSearchEnabled: enabled).ChatAsync(
+            new ChatRequest { Message = "Find a carpenter in Chicago, IL under $50/hour, preferably rated 4.5 stars" },
+            Context, CancellationToken.None);
+
+        Assert.Equal(expectedChatCalls, model.Requests.Count);
+        Assert.Equal(1, jev.Calls);
+        Assert.Equal(1, search.Calls);
+        Assert.Equal("carpentry", search.Arguments!["category"]);
+        Assert.Equal("Chicago, IL", search.Arguments["location"]);
+        Assert.Equal("50", search.Arguments["maxRate"]);
+        Assert.Equal(["search_task_masters"], response.Sources);
+        Assert.Equal("Alice", Assert.Single(response.Mentions).Name);
+        Assert.Equal("Found Alice.", response.Answer);
+        var answerRequest = model.Requests[^1];
+        Assert.Contains(answerRequest.Messages, message => message.Role == "tool"
+            && !string.IsNullOrWhiteSpace(message.ToolCallId));
+    }
+
+    [Theory]
+    [InlineData(null, 1)]
+    [InlineData(false, 1)]
+    [InlineData(true, 0)]
+    public async Task RolloutGate_NonSearchSkipsDecisionOnlyWhenEnabled(bool? enabled, int expectedDecisions)
+    {
+        var model = new RecordingChat(_ => Answer("Hello!"));
+        var jev = new RecordingJev(_ => Resolved("carpentry") with
+        {
+            Intent = new JevChoiceAnswer("not_applicable", 0.9,
+                new Dictionary<string, double> { ["not_applicable"] = 0.9, ["service_search"] = 0.1 })
+        });
+        var search = new RecordingTool("search_task_masters", "[]");
+
+        var response = await Service(model, jev, search, onDemandSearchEnabled: enabled).ChatAsync(
+            new ChatRequest { Message = "Hello" }, Context, CancellationToken.None);
+
+        Assert.Equal(expectedDecisions, jev.Calls);
+        Assert.Single(model.Requests);
+        Assert.Equal(0, search.Calls);
+        Assert.Empty(response.Sources);
+        Assert.Equal("Hello!", response.Answer);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RolloutGate_UnavailableCatalogStillInterceptsSearch(bool enabled)
+    {
+        var snapshots = new CategoryCatalogSnapshotStore(Options.Create(ResolutionOptions()), TimeProvider.System);
+        var model = new RecordingChat(_ => Calls("search", "search_task_masters",
+            """{"category":"carpentry","location":"Houston, TX"}"""));
+        var search = new RecordingTool("search_task_masters", "[]");
+        var jev = new RecordingJev(_ => throw new InvalidOperationException());
+
+        var response = await Service(model, jev, search, snapshots: snapshots,
+            onDemandSearchEnabled: enabled).ChatAsync(
+            new ChatRequest { Message = "Find a carpenter" }, Context, CancellationToken.None);
+
+        Assert.Equal(0, search.Calls);
+        Assert.Equal(0, jev.Calls);
+        Assert.Empty(response.Sources);
+        Assert.Contains("unavailable", response.Answer);
+    }
+
+    [Fact]
+    public async Task RolloutGate_EagerSearchStillReservesToolFreeFinalizationAfterRepair()
+    {
+        var jev = new RecordingJev(call => call == 1
+            ? throw new JevDecisionException(JevFailureCategory.MalformedDecision)
+            : Resolved("carpentry"));
+        var model = new RecordingChat(round => round switch
+        {
+            1 => Answer(NoFilters),
+            2 => Calls("repeat", "search_task_masters"),
+            3 => Answer("No providers found."),
+            _ => throw new InvalidOperationException("Budget exceeded")
+        });
+        var search = new RecordingTool("search_task_masters", "[]");
+
+        var response = await Service(model, jev, search, onDemandSearchEnabled: false).ChatAsync(
+            new ChatRequest { Message = "Find a carpenter" }, Context, CancellationToken.None);
+
+        Assert.Equal(1, search.Calls);
+        Assert.Equal(3, model.Requests.Count);
+        Assert.Null(model.Requests[^1].Tools);
+        Assert.Equal("No providers found.", response.Answer);
+    }
+
+    [Theory]
+    [InlineData("decision:needs_clarification")]
+    [InlineData("decision:no_match")]
+    public async Task RolloutGate_EagerSafeOutcomeDoesNotReachConversationOrRetrieval(string decision)
+    {
+        var model = new RecordingChat(_ => throw new InvalidOperationException("No conversation needed"));
+        var jev = new RecordingJev(_ => Resolved(decision));
+        var search = new RecordingTool("search_task_masters", "[]");
+
+        var response = await Service(model, jev, search, onDemandSearchEnabled: false).ChatAsync(
+            new ChatRequest { Message = "Find help" }, Context, CancellationToken.None);
+
+        Assert.Empty(model.Requests);
+        Assert.Equal(0, search.Calls);
+        Assert.Empty(response.Sources);
+        Assert.Empty(response.Mentions);
+        Assert.False(string.IsNullOrWhiteSpace(response.Answer));
+    }
 
     [Fact]
     public async Task OnDemandSearch_UsesLockedCategoryAndHardFilters_ButNotSoftPreferences()
@@ -1321,7 +1439,8 @@ public class CategoryFirstIntegrationTests
         ITaskChatModelClient? chatOverride = null,
         Action<ToolRegistry>? configureRegistry = null,
         bool includeSeed = false,
-        ILogger<AiAssistantService>? logger = null)
+        ILogger<AiAssistantService>? logger = null,
+        bool? onDemandSearchEnabled = true)
     {
         var config = Options.Create(ResolutionOptions(semanticProvider));
         var newStore = snapshots is null;
@@ -1371,7 +1490,10 @@ public class CategoryFirstIntegrationTests
             prompt, resolver.Object, registry, logger ?? NullLogger<AiAssistantService>.Instance,
             new SearchOrchestrator(
                 new CategoryDecisionService(config, jev), new SearchFilterExtractionService(),
-                registry, NullLogger<SearchOrchestrator>.Instance), config, snapshots);
+                registry, NullLogger<SearchOrchestrator>.Instance), config, snapshots,
+            onDemandSearchEnabled is { } enabled
+                ? Options.Create(new AiChatOptions { OnDemandSearchEnabled = enabled })
+                : null);
     }
 
     private static ChatModelResponse Answer(string content) =>

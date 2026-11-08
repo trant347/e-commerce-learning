@@ -1,10 +1,11 @@
 # On-Demand AI Search and Follow-Up Context
 
-> Status: Phase 1 tasks 1-7 implemented. Rollout/cost evaluation (task 8)
-> remains pending. Phase 2 follow-up context
+> Status: Phase 1 tasks 1-8 implemented, including the default-off rollout
+> gate and local-model comparison. Release decision: NO-GO; representative
+> full-stack evaluation and approval remain pending. Phase 2 follow-up context
 > is proposed, not implemented.
 >
-> Created: 2026-11-01. Updated: 2026-11-07.
+> Created: 2026-11-01. Updated: 2026-11-08.
 >
 > This document records on-demand search behavior and its remaining work.
 > Category, filter, and retrieval contracts remain owned by the related
@@ -26,10 +27,13 @@ investigation.
 ## Current implementation
 
 In rich-catalog mode, `AiAssistantService.RunConversationAsync` captures a usable
-category catalog snapshot before the tool loop. Capture makes no model call;
-a missing or expired catalog does not block ordinary chat or unrelated tools.
+category catalog snapshot before the tool loop. `AiChat:OnDemandSearchEnabled`
+selects the flow independently of category-resolution mode. It defaults to
+`false`: the validated eager pipeline runs before conversation when a catalog
+is available. Capture itself makes no model call; a missing or expired catalog
+does not block ordinary chat or unrelated tools.
 
-The conversational model runs first and decides whether the current request
+With the flag `true`, the conversational model runs first and decides whether the current request
 needs a marketplace search. Only a `search_task_masters` tool call invokes
 `SearchOrchestrator`. The orchestrator resolves the category against the captured
 catalog, then extracts and validates user-evidenced filters before retrieval
@@ -50,16 +54,20 @@ The flag resets for each chat request.
 
 `OnDemandSearchSystemPrompt` describes this behavior. The additional "do not call
 search_task_masters again" system message is appended only after a live search
-completes, not before the first model call. Legacy mode retains its configured
-prompt and tool flow; there is no separate on-demand rollout flag yet.
+completes, not before the first model call. The disabled path uses the eager
+prompt and attaches validated prefetched results before conversation. Legacy
+mode retains its configured prompt and tool flow regardless of the flag.
+Both rich paths intercept model-requested searches and preserve validation,
+one-search tracking, the shared round budget and deadline.
 
 ### Historical eager flow
 
 Before Phase 1 task 4, rich-catalog requests attempted category resolution
 before the conversational model. A resolved category triggered filter extraction
 and prefetched search; clarification/no-match outcomes returned before the
-conversational model could interpret the exchange. This is no longer the current
-rich-catalog flow.
+conversational model could interpret the exchange. Task 8 restores that placement
+as the disabled-flag baseline, using the current shared budget/finalization
+policy rather than reverting to an old binary.
 
 ### Remaining follow-up limitations
 
@@ -91,7 +99,7 @@ Review of the current code confirmed these points:
 
 - `userHistory` is built from user-role turns only before category resolution
   and filter extraction run.
-- Category resolution and filter extraction run only when search is requested;
+- With on-demand enabled, category resolution and filter extraction run only when search is requested;
   moving them into that path does not fix their missing assistant context.
 - `AllExplicitHardFiltersPreserved` scans every user turn, so a changed location
   cannot supersede an earlier one and tends to force clarification.
@@ -101,7 +109,7 @@ Review of the current code confirmed these points:
 - Chat history is client-supplied and passed through by the BFF unchanged, so
   assistant turns in `request.History` are not trusted server state.
 
-## Implemented on-demand search
+## Implemented on-demand search (flag enabled)
 
 Separate the decision to use search from the validated execution of search:
 
@@ -320,7 +328,7 @@ Proposed rules:
 On-demand search adds an initial tool-selection model round for search requests,
 but avoids category-resolution work for messages that do not need search.
 
-| Request type | Historical eager flow | Current on-demand flow |
+| Request type | Gated eager baseline | Opt-in on-demand flow |
 |---|---|---|
 | Provider search | category decision -> extraction -> answer (3) | tool selection -> category decision -> extraction -> answer (4) |
 | Non-search | category decision -> main model (2) | main model (1) |
@@ -340,7 +348,8 @@ before finalization; skipped tools do not become sources or mentions. An earlier
 complete answer or deterministic safe outcome needs no extra final call.
 Reservation does not extend the deadline or guarantee remaining wall-clock time.
 This table is not a latency measurement.
-Task 8 must compare latency and token use for the changed flow before release.
+Task 8's local measurements below compare latency and token use; they do not
+approve release.
 Follow-up quality still depends on sufficient relevant context being available;
 this change does not by itself provide durable conversation memory.
 
@@ -363,8 +372,9 @@ concern described in `AI_HIRING_AGENT_SPEC.md`.
 4. Does measured multi-step usage justify changing the implemented four-working
    plus one-final round policy? A repaired search leaves no working round for
    another conversational tool-selection step.
-5. How should the separate rollout flag and before/after cost comparison be
-   evaluated without treating earlier eager-flow results as current evidence?
+5. Does a representative full-stack evaluation with the deployed model/catalog
+   meet operator-approved quality, latency and spend limits? The separate flag
+   and controlled local comparison exist; current evidence does not approve rollout.
 
 ## Implementation tasks and sequencing
 
@@ -394,14 +404,86 @@ are explicitly out of scope for that deliverable.
    resolution, extraction, and final answer within the same request budget.
    (Completed: four shared working rounds plus one reserved final-answer round,
    one repair allowance, safe completion of unfinished tool exchanges, and the
-   original request deadline. Live cost/latency evaluation remains task 8.)
+   original request deadline. Task 8 records the local comparison; representative
+   full-stack evaluation remains required.)
 7. **Add focused regression tests.** Cover greetings without category calls,
    validated searches, invented model filters being ignored, catalog failure
    isolation, and repeated search calls. (Completed: automated coverage in
    `CategoryFirstIntegrationTests` and updated service/adapter fixtures.)
 8. **Gate rollout and compare costs.** Use a configuration flag; compare
    latency, model rounds, and token usage for search versus non-search requests.
-   (Pending: rich-mode selection is not a separate on-demand rollout flag.)
+   (Implemented: default-off `AiChat:OnDemandSearchEnabled`, validated eager
+   fallback, regression coverage and opt-in live local Ollama comparison.
+   Local evaluation completed 2026-11-08; release remains blocked as recorded below.)
+
+### Task 8 comparison and rollout decision
+
+**Decision: NO-GO.** Keep `AI_ON_DEMAND_SEARCH_ENABLED=false`. The flag and
+comparison are implemented; enabling a deployed environment is not approved
+by these measurements. No running service was switched to on-demand.
+
+Measured locally on 2026-11-08 with Ollama `qwen3:8b` and `ChatModel` category
+decisions, using the production adapter, orchestrator and chat loop. Both flows
+used the same 600-second round timeout, 3000-second request deadline,
+1024-output-token cap and four-working plus one-final round budget.
+The model was loaded before measurement; flow order alternated over five
+repetitions of four scenarios (40 requests, 115 model rounds). Provider usage
+was present for all 115 rounds; no adapter failures occurred.
+
+Catalog and domain results were **fixtures**, not live MCP: one carpentry
+category, empty provider results, and empty bookings. The running assistant
+returned 503 for catalog readiness and product-service was not running.
+This is live **model** latency/token measurement, not full-stack search latency,
+Jev evaluation, positive-provider grounding coverage or production load testing.
+It compares current gated flow placement, not an untouched historical binary.
+
+Each row includes all five samples, including incomplete constrained searches.
+Latency is median end-to-end seconds with the observed min-max range; rounds
+and input/output tokens are means per request. Completion checks require the
+expected tool execution and, for search, the validated category and any stated
+location/rate. They do not certify answer quality.
+
+| Scenario | Flow | Median seconds (range) | Model rounds | Input tokens | Output tokens | Expected work completed |
+|---|---|---|---|---|---|---|
+| Find a carpenter | Eager | 1.213 (1.174-1.386) | 3 | 861 | 54.8 | 5/5 |
+| Find a carpenter | On-demand | 1.666 (1.656-1.695) | 4 | 1342 | 79.8 | 5/5 |
+| Carpenter in Chicago, IL under $50/hour | Eager | 2.679 (2.205-2.755) | 3.6 | 1047.6 | 149.4 | 3/5 |
+| Carpenter in Chicago, IL under $50/hour | On-demand | 2.958 (2.917-3.710) | 4.4 | 1357 | 189.2 | 2/5 |
+| Hello | Eager | 0.694 (0.686-0.710) | 2 | 486 | 28 | 5/5 |
+| Hello | On-demand | 0.290 (0.271-0.333) | 1 | 398 | 10 | 5/5 |
+| Show my bookings | Eager | 0.950 (0.947-0.951) | 3 | 840 | 42 | 5/5 |
+| Show my bookings | On-demand | 0.575 (0.571-0.585) | 2 | 830 | 24 | 5/5 |
+
+For completed unfiltered searches, on-demand added one model round, **37.3%**
+median latency and **55.3%** total input-plus-output tokens. Greetings saved
+one round, **58.2%** median latency and **20.6%** tokens; bookings saved one
+round, **39.4%** median latency and **3.2%** tokens. There is no traffic-weighted
+or monetary savings claim: traffic mix is unknown, local inference has no
+provider invoice, and paid providers price input/output differently.
+
+Constrained search completed inconsistently in both flows. Some requests ended
+before retrieval, so their timing/token averages are **not equivalent successful
+search costs**. Five samples per flow are exploratory, not statistically robust
+tail-latency or quality estimates. An initial 12-request probe also observed
+inconsistent constrained retrieval; those samples were not used in this table.
+Do not weaken filter/category validation to turn incomplete requests into passes.
+The cause of those early exits was not diagnosed by this metadata-only experiment.
+
+Before approval, investigate constrained-search reliability, restore catalog/MCP
+readiness, and evaluate representative searches with nonempty results, ordinary
+chat, bookings, repairs and multi-step requests under the intended deployed
+model/catalog and realistic load. Require preserved hard constraints, no
+fabricated provider claims, correct sources/result order, and operator-approved
+completion, latency and spend limits. A Jev or OpenRouter deployment requires
+its own approved, spend-bounded evaluation; local Ollama results do not transfer.
+
+The replay command, independent category/flag matrix and scoped rollout/rollback
+procedure are in [AI Assistant Deployment](AI_ASSISTANT_DEPLOYMENT.md#on-demand-search-rollout-gate-disabled-by-default).
+`LiveLocalSearchComparison` writes metadata-only raw samples to the operator's
+chosen artifact path; default tests skip network execution. After approval,
+enable only in the intended deployment, check readiness and representative
+behavior, then widen. Roll back by setting the flag to `false` and restarting
+the assistant, without bypassing rich-mode validation.
 
 ### Phase 2 - Follow-up context
 
@@ -421,7 +503,7 @@ the confirmation evidence and candidate-reference questions listed above.
 
 ## Acceptance coverage
 
-### Phase 1: automated coverage implemented
+### Phase 1: automated coverage implemented for the enabled flow
 
 - A greeting or unrelated question does not invoke category resolution/search.
 - A new provider search still validates category and explicit hard filters.

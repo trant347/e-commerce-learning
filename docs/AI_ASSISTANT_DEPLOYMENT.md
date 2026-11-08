@@ -38,6 +38,57 @@ OpenRouter key does not make their APIs compatible.
 Compose does not forward host environment variables automatically. Every task
 setting must appear in the service's `environment` in a Compose file.
 
+## On-demand search rollout gate (disabled by default)
+
+`AI_ON_DEMAND_SEARCH_ENABLED` in `.env` maps to
+`AiChat:OnDemandSearchEnabled` (`AiChat__OnDemandSearchEnabled` without Compose).
+It defaults to `false` and takes effect when the assistant restarts.
+
+| Category mode | Flag | Behavior |
+|---|---|---|
+| `legacy` | Either value | Existing legacy prompt/tool flow; unchanged |
+| `catalog-llm` / `hybrid` | `false` | Validated eager category/filter/search pipeline before conversation |
+| `catalog-llm` / `hybrid` | `true` | Conversation selects search; the same validated pipeline runs only on demand |
+
+Both rich-mode paths discard model search arguments, use the captured catalog,
+allow at most one completed marketplace retrieval per request, and share the
+four-working plus one-tool-free-final round budget and original deadline.
+Neither path falls through to unvalidated search when the catalog is unavailable.
+The flag does not authorize Jev or change its separate model/catalog/policy gates.
+
+**Release decision:** keep `false` until representative live comparisons pass
+both quality and cost/latency review. The local-model measurements and remaining
+limitations are in [the on-demand discussion](AI_SEARCH_ON_DEMAND_DISCUSSION.md).
+After approval, set `true` in the deployment's `.env`, then run
+`docker compose up -d --build --no-deps ai-assistant-service`. Keep the existing
+approved category mode/provider configuration. Check `/health/ready` and
+non-search, constrained search, and booking behavior before widening deployment.
+For rollback, set `false` and run the same command; do not switch to legacy to
+bypass rich-mode validation. The `ai.chat` trace's `ai.search.flow` attribute is
+`eager`, `on_demand`, or `legacy`; existing child model spans report tokens and
+rounds without recording prompts or tool payloads.
+
+To repeat the local, **not full-stack**, comparison from
+`ai-assistant-service.Tests` in PowerShell with Ollama running on localhost:
+
+```powershell
+$env:AI_SEARCH_COMPARISON_LIVE = '1'
+$env:AI_SEARCH_COMPARISON_REPORT = Join-Path $env:TEMP 'ai-search-comparison.json'
+dotnet test --filter "FullyQualifiedName~LiveLocalSearchComparison" --logger "console;verbosity=detailed"
+Remove-Item Env:\AI_SEARCH_COMPARISON_LIVE, Env:\AI_SEARCH_COMPARISON_REPORT
+```
+
+The opt-in test uses the production Ollama adapter and chat/search pipeline,
+`qwen3:8b`, `ChatModel` category decisions, fixed single-category catalog and
+empty search/booking fixtures. It warms the model, alternates flow order, and
+runs five repetitions of each scenario per flow. The JSON records timings,
+attempted model rounds, provider-reported input/output tokens, usage coverage,
+adapter failures, retrieval/booking counts and expected-work completion.
+It never calls paid providers or changes marketplace data. Default tests skip
+this network experiment. A passing experiment means measurement completed,
+not that rollout was approved; failed/incomplete samples must remain included.
+No provider pricing is applied to local token counts.
+
 ## Prerequisites
 
 - Copy `.env.example` to `.env` and fill in the existing secrets.

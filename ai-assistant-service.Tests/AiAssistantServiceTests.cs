@@ -14,15 +14,17 @@ namespace ai_assistant_service.Tests;
 
 public class AiAssistantServiceTests
 {
-    [Fact]
-    public async Task Chat_ResolvesChatOnceAndPreservesPromptHistoryToolsAndResultIds()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Chat_ResolvesChatOnceAndPreservesPromptHistoryToolsAndResultIds(bool onDemandSearchEnabled)
     {
         var first = new RecordingTool("search_task_masters", """[{"id":"tm-1","name":"Alice"}]""");
         var second = new RecordingTool("get_bookings", "[]");
         var client = new RecordingClient((round, _) => Task.FromResult(round == 1
             ? Calls(Call("live-search", first.Name), Call("live-bookings", second.Name))
             : Answer("I found Alice.", "provider-resolved-model")));
-        var (service, resolver) = Service(client, [first, second]);
+        var (service, resolver) = Service(client, [first, second], onDemandSearchEnabled: onDemandSearchEnabled);
         var response = await service.ChatAsync(new ChatRequest
         {
             Message = "new question",
@@ -480,7 +482,8 @@ public class AiAssistantServiceTests
         RecordingClient client,
         IReadOnlyList<IToolDefinition> tools,
         ILogger<AiAssistantService>? logger = null,
-        int historyMessageLimit = AiChatOptions.DefaultHistoryMessageLimit)
+        int historyMessageLimit = AiChatOptions.DefaultHistoryMessageLimit,
+        bool onDemandSearchEnabled = false)
     {
         var resolver = new Mock<ITaskChatModelResolver>(MockBehavior.Strict);
         resolver.Setup(r => r.Resolve("chat")).Returns(client);
@@ -510,7 +513,8 @@ public class AiAssistantServiceTests
             new Mock<ISearchOrchestrator>(MockBehavior.Strict).Object,
             aiChatOptions: Options.Create(new AiChatOptions
             {
-                HistoryMessageLimit = historyMessageLimit
+                HistoryMessageLimit = historyMessageLimit,
+                OnDemandSearchEnabled = onDemandSearchEnabled
             })), resolver);
     }
 

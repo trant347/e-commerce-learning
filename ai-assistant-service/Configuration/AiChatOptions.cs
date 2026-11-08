@@ -9,6 +9,7 @@ public sealed class AiChatOptions
     public const int MaximumHistoryMessageLimit = 20;
 
     public int HistoryMessageLimit { get; set; } = DefaultHistoryMessageLimit;
+    public bool OnDemandSearchEnabled { get; set; }
 }
 
 public sealed class AiChatOptionsValidator : IValidateOptions<AiChatOptions>

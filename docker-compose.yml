@@ -320,6 +320,7 @@ services:
     - AiModels__Tasks__chat__RequestTimeoutSeconds=3000
     - AiModels__Tasks__chat__MaxOutputTokens=1024
     - AiChat__HistoryMessageLimit=${AI_CHAT_HISTORY_MESSAGE_LIMIT:-5}
+    - AiChat__OnDemandSearchEnabled=${AI_ON_DEMAND_SEARCH_ENABLED:-false}
     - CategoryResolution__Mode=${JEV_CATEGORY_MODE:-legacy}
     - CategoryResolution__SemanticProvider=${JEV_CATEGORY_SEMANTIC_PROVIDER:-ChatModel}
     - CategoryResolution__Jev__Model=${JEV_CATEGORY_MODEL:-}

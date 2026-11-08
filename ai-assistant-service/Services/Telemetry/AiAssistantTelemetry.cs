@@ -45,6 +45,7 @@ public static class AiAssistantTelemetry
     public const string RetryNumberTag = "ai.model.retry_number";
     public const string RetryDelayTag = "ai.model.retry_delay_ms";
     public const string ChatRoundsTag = "ai.chat.rounds";
+    public const string SearchFlowTag = "ai.search.flow";
     public const string ChatToolCallsTag = "ai.chat.tool_calls";
     public const string ChatRoundLimitTag = "ai.chat.round_limit_reached";
     public const string ToolNameTag = "ai.tool.name";
@@ -275,6 +276,9 @@ public static class AiAssistantTelemetry
         }
 
         public void RoundStarted() => _rounds++;
+
+        public void SearchFlowSelected(string flow) =>
+            _activity?.SetTag(SearchFlowTag, flow is "eager" or "on_demand" or "legacy" ? flow : "legacy");
 
         /// <param name="toolName">A registered tool name or <see cref="UnregisteredTool"/>.</param>
         public void ToolCallCompleted(string toolName, bool succeeded)

@@ -51,6 +51,7 @@ public sealed class AiAssistantTelemetryTests
         Assert.Equal("vendor/tool-model", chat.GetTagItem(T.RequestedModelTag));
         Assert.Equal(T.Success, chat.GetTagItem(T.OutcomeTag));
         Assert.Equal(2, chat.GetTagItem(T.ChatRoundsTag));
+        Assert.Equal("legacy", chat.GetTagItem(T.SearchFlowTag));
         Assert.Equal(1, chat.GetTagItem(T.ChatToolCallsTag));
         Assert.Equal(false, chat.GetTagItem(T.ChatRoundLimitTag));
 
