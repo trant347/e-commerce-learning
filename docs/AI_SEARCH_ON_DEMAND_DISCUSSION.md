@@ -1,7 +1,7 @@
 # On-Demand AI Search and Follow-Up Context
 
-> Status: Phase 1 tasks 1-5 and 7 implemented. Budget/deadline review (task 6)
-> and rollout/cost evaluation (task 8) remain pending. Phase 2 follow-up context
+> Status: Phase 1 tasks 1-7 implemented. Rollout/cost evaluation (task 8)
+> remains pending. Phase 2 follow-up context
 > is proposed, not implemented.
 >
 > Created: 2026-11-01. Updated: 2026-11-07.
@@ -327,10 +327,19 @@ but avoids category-resolution work for messages that do not need search.
 
 These counts include category-decision rounds even when Jev, rather than the
 chat model, performs them. A shared repair allowance can add one round.
-`RequestRoundBudget(MaxToolRounds)` currently allows five total decision/model
-rounds under one request deadline. With a repaired search, the final answer can
-consume the last round, leaving no room for another conversational tool round.
-Task 6 must review budget sufficiency; this table is not a latency measurement.
+`RequestRoundBudget(MaxToolRounds)` allows four working decision/model rounds
+and one reserved, tool-free final-answer round under the original request
+deadline. Category decisions, extraction, and their shared repair allowance
+spend only working rounds. Failed spending attempts do not change the counter,
+and claiming the final round closes further working-round spending.
+
+When working rounds run out, the loop uses collected live results for the final
+answer and executes no tools returned during that round. If orchestration runs
+out mid-batch, every unfinished tool call receives a safe not-completed result
+before finalization; skipped tools do not become sources or mentions. An earlier
+complete answer or deterministic safe outcome needs no extra final call.
+Reservation does not extend the deadline or guarantee remaining wall-clock time.
+This table is not a latency measurement.
 Task 8 must compare latency and token use for the changed flow before release.
 Follow-up quality still depends on sufficient relevant context being available;
 this change does not by itself provide durable conversation memory.
@@ -351,8 +360,9 @@ concern described in `AI_HIRING_AGENT_SPEC.md`.
    user-authored evidence or a structured confirmation.
 3. When a user refers to a previous candidate, should the system refresh that
    profile, repeat search, or ask for clarification?
-4. Is the existing five-round shared budget sufficient for tool selection,
-   category decisions, extraction, repair, and final answer generation?
+4. Does measured multi-step usage justify changing the implemented four-working
+   plus one-final round policy? A repaired search leaves no working round for
+   another conversational tool-selection step.
 5. How should the separate rollout flag and before/after cost comparison be
    evaluated without treating earlier eager-flow results as current evidence?
 
@@ -382,8 +392,9 @@ are explicitly out of scope for that deliverable.
    the post-search reminder.)
 6. **Align budgets and deadlines.** Account for tool selection, category
    resolution, extraction, and final answer within the same request budget.
-   (Pending review: the current implementation already shares a five-round
-   budget and deadline; sufficiency and exhaustion behavior need evaluation.)
+   (Completed: four shared working rounds plus one reserved final-answer round,
+   one repair allowance, safe completion of unfinished tool exchanges, and the
+   original request deadline. Live cost/latency evaluation remains task 8.)
 7. **Add focused regression tests.** Cover greetings without category calls,
    validated searches, invented model filters being ignored, catalog failure
    isolation, and repeated search calls. (Completed: automated coverage in

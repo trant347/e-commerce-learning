@@ -84,7 +84,7 @@ searching.
   validated category before retrieval. The implemented one-search-per-request
   limit is separate from this proposal's limit on categories within one search.
   See [on-demand search](AI_SEARCH_ON_DEMAND_DISCUSSION.md) for current placement
-  and the remaining budget/rollout work.
+  and budget policy, with rollout evaluation still pending.
 
 ## 3. Tool contract (product-service)
 

@@ -9,7 +9,7 @@
 >
 > On-demand amendment (November 7, 2026): in rich-catalog mode the conversational
 > model selects tools before matching starts. The implemented search placement
-> and remaining budget/rollout work are tracked in
+> and budget policy, with remaining rollout work, are tracked in
 > [on-demand search](AI_SEARCH_ON_DEMAND_DISCUSSION.md). This does not change
 > the category, filter, ordering, or grounding contracts below.
 

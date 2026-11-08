@@ -5,8 +5,9 @@ Status: **Original catalog phase and JEV-01 through JEV-08 complete; release (JE
 Source: [TaskMaster Category Resolution Specification](TASKMASTER_CATEGORY_RESOLUTION_SPEC.md).
 Multi-category extension: [TaskMaster Multi-Category Search Specification](TASKMASTER_MULTI_CATEGORY_SEARCH_SPEC.md).
 On-demand search: [implementation and remaining work](AI_SEARCH_ON_DEMAND_DISCUSSION.md).
-Its Phase 1 tasks 1-5 and 7 are implemented; budget/deadline review, rollout/cost
-evaluation, and Phase 2 follow-up repair remain pending. These task numbers are
+Its Phase 1 tasks 1-7 are implemented, including four working rounds plus one
+reserved final answer under the shared deadline. Rollout/cost evaluation and
+Phase 2 follow-up repair remain pending. These task numbers are
 separate from the JEV and MC checklists in this file.
 
 The specifications are authoritative; the active checklist below organizes

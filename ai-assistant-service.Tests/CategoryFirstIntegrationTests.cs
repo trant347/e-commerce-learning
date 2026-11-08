@@ -92,7 +92,7 @@ public class CategoryFirstIntegrationTests
             new SearchFilterExtractionService(), new ToolRegistry([search]),
             NullLogger<SearchOrchestrator>.Instance);
         var catalog = Snapshot(Version);
-        var budget = new RequestRoundBudget(2);
+        var budget = new RequestRoundBudget(3);
         var remaining = TimeSpan.FromSeconds(7);
         var first = Assert.IsType<SearchResult.Results>(await orchestrator.RunAsync(new SearchRequestContext(
             new ChatRequest
@@ -114,7 +114,7 @@ public class CategoryFirstIntegrationTests
         var nextContext = new ToolExecutionContext("bob", ["calendar.read"], "next-request");
         var second = Assert.IsType<SearchResult.Results>(await orchestrator.RunAsync(new SearchRequestContext(
             new ChatRequest { Message = "Find a carpenter" }, [], catalog, model,
-            () => remaining, new RequestRoundBudget(2), nextContext)));
+            () => remaining, new RequestRoundBudget(3), nextContext)));
 
         Assert.Equal("[]", second.Content);
         Assert.Null(second.SoftPreferenceContext);
@@ -134,7 +134,7 @@ public class CategoryFirstIntegrationTests
             NullLogger<SearchOrchestrator>.Instance);
         var context = new SearchRequestContext(
             new ChatRequest { Message = "Find a carpenter" }, [], Snapshot(Version),
-            model, () => TimeSpan.FromSeconds(7), new RequestRoundBudget(1), Context);
+            model, () => TimeSpan.FromSeconds(7), new RequestRoundBudget(2), Context);
 
         await Assert.ThrowsAsync<RoundBudgetExceededException>(() => orchestrator.RunAsync(context));
 
@@ -179,7 +179,7 @@ public class CategoryFirstIntegrationTests
 
         var outcome = await orchestrator.RunAsync(new SearchRequestContext(
             new ChatRequest { Message = message }, [], Snapshot(Version),
-            model, () => TimeSpan.FromSeconds(7), new RequestRoundBudget(2), Context));
+            model, () => TimeSpan.FromSeconds(7), new RequestRoundBudget(3), Context));
 
         Assert.IsType(expectedType, outcome);
         Assert.Equal(expectedSearchCalls, search.Calls);
@@ -213,7 +213,7 @@ public class CategoryFirstIntegrationTests
             NullLogger<SearchOrchestrator>.Instance);
         var context = new SearchRequestContext(
             new ChatRequest { Message = "Find a carpenter" }, [], Snapshot(Version),
-            model, () => TimeSpan.FromSeconds(7), new RequestRoundBudget(2), Context);
+            model, () => TimeSpan.FromSeconds(7), new RequestRoundBudget(3), Context);
 
         if (canceled)
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => orchestrator.RunAsync(context));
@@ -966,7 +966,7 @@ public class CategoryFirstIntegrationTests
     }
 
     [Fact]
-    public async Task RepairedJevAndFilterShareRemainingConversationalRounds()
+    public async Task RepairedSearch_ReservesLastRoundForGroundedAnswer()
     {
         var jev = new RecordingJev(call => call == 1
             ? throw new JevDecisionException(JevFailureCategory.MalformedDecision)
@@ -974,7 +974,7 @@ public class CategoryFirstIntegrationTests
         var model = SearchChat(round => round switch
         {
             1 => Answer(NoFilters),
-            2 => Calls("booking-1", "get_bookings"),
+            2 => Answer("No providers found. I have not checked your bookings."),
             _ => throw new InvalidOperationException("Round budget exceeded")
         });
         var booking = new RecordingTool("get_bookings", "{}");
@@ -986,9 +986,55 @@ public class CategoryFirstIntegrationTests
 
         Assert.Equal(2, jev.Calls);
         Assert.Equal(3, model.Requests.Count);
-        Assert.Equal(1, booking.Calls);
+        Assert.Equal(0, booking.Calls);
         Assert.Equal(1, search.Calls);
-        Assert.Equal(["search_task_masters", "get_bookings"], response.Sources);
+        Assert.Equal(["search_task_masters"], response.Sources);
+        Assert.Null(model.Requests[2].Tools);
+        Assert.Equal("No providers found. I have not checked your bookings.", response.Answer);
+    }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    public async Task SearchBudgetExhaustion_CompletesPendingToolMessagesAndUsesReservedAnswer(
+        int precedingBookingRounds)
+    {
+        var model = new RecordingChat(round =>
+        {
+            if (round <= precedingBookingRounds)
+                return Calls($"booking-{round}", "get_bookings");
+            if (round == precedingBookingRounds + 1)
+                return new ChatModelResponse(new ChatModelMessage(ChatModelRoles.Assistant, null,
+                [
+                    new ChatModelToolCall("search", "search_task_masters", new Dictionary<string, JsonElement>()),
+                    new ChatModelToolCall("skipped", "get_notifications", new Dictionary<string, JsonElement>())
+                ]));
+            return Answer("Your bookings were checked, but I could not complete the provider search.");
+        });
+        var jev = new RecordingJev(_ => Resolved("carpentry"));
+        var search = new RecordingTool("search_task_masters", """[{"id":"unretrieved","name":"Unretrieved"}]""");
+        var booking = new RecordingTool("get_bookings", "{}");
+        var skipped = new RecordingTool("get_notifications", """[{"id":"skipped","name":"Skipped"}]""");
+
+        var response = await Service(model, jev, search, booking,
+            configureRegistry: registry => registry.Register(skipped)).ChatAsync(
+                new ChatRequest { Message = "Show my bookings and find a carpenter" },
+                Context, CancellationToken.None);
+
+        Assert.Equal(precedingBookingRounds, booking.Calls);
+        Assert.Equal(precedingBookingRounds == 2 ? 1 : 0, jev.Calls);
+        Assert.Equal(0, search.Calls);
+        Assert.Equal(0, skipped.Calls);
+        Assert.Equal(precedingBookingRounds + 2, model.Requests.Count);
+        var final = model.Requests[^1];
+        Assert.Null(final.Tools);
+        var skippedMessages = final.Messages.Where(message =>
+            message.Role == "tool" && message.ToolCallId is "search" or "skipped").ToList();
+        Assert.Equal(["search", "skipped"], skippedMessages.Select(message => message.ToolCallId));
+        Assert.All(skippedMessages, message => Assert.Contains("request_budget_exhausted", message.Content));
+        Assert.Equal(["get_bookings"], response.Sources);
+        Assert.Empty(response.Mentions);
+        Assert.Equal("Your bookings were checked, but I could not complete the provider search.", response.Answer);
     }
 
     [Fact]
@@ -1023,9 +1069,11 @@ public class CategoryFirstIntegrationTests
     }
 
     [Fact]
-    public async Task NonSearchRequest_KeepsAllFiveConversationalRounds()
+    public async Task NonSearchRequest_ReservesFifthRoundForAnswerOnly()
     {
-        var model = new RecordingChat(round => Calls($"book-{round}", "get_bookings"));
+        var model = new RecordingChat(round => round < 5
+            ? Calls($"book-{round}", "get_bookings")
+            : Answer("Your bookings were checked."));
         var booking = new RecordingTool("get_bookings", "{}");
         var search = new RecordingTool("search_task_masters", "[]");
 
@@ -1035,8 +1083,10 @@ public class CategoryFirstIntegrationTests
                 new ChatRequest { Message = "Show my bookings" }, Context, CancellationToken.None);
 
         Assert.Equal(5, model.Requests.Count);
-        Assert.Equal(5, booking.Calls);
+        Assert.Equal(4, booking.Calls);
         Assert.Equal(0, search.Calls);
+        Assert.Null(model.Requests[4].Tools);
+        Assert.Equal("Your bookings were checked.", response.Answer);
         Assert.DoesNotContain("Seeded", response.Answer, StringComparison.Ordinal);
     }
 

@@ -176,17 +176,32 @@ public sealed class AiAssistantService : IAiAssistantService
         if (richMode && _snapshots?.TryCaptureUsable(out capturedCatalog, out _) != true)
             capturedCatalog = null;
         var marketplaceSearchExecuted = false;
+        var workingBudgetExhausted = false;
+        var roundLimitReached = false;
+        const string budgetExhaustedToolResult =
+            "{\"error\":\"request_budget_exhausted\",\"message\":\"This tool was not completed because the working-round budget was exhausted. Use only completed tool results and explain any incomplete work.\"}";
+        const string defaultFallback = "I wasn't able to find a complete answer — the data may be unavailable or the request needs more detail. Please try rephrasing.";
 
         // Tool-calling loop
-        for (int round = 0; round < MaxToolRounds; round++)
+        for (int round = 0; ; round++)
         {
             _logger.LogInformation("Starting tool-calling round {Round}/{MaxRounds}, message count={MessageCount}", 
                 round + 1, MaxToolRounds, messages.Count);
 
             cancellationToken.ThrowIfCancellationRequested();
-            if (!budget.TrySpend()) break;
+            var lastCall = workingBudgetExhausted || !budget.TrySpend();
+            if (lastCall)
+            {
+                if (!budget.TrySpendFinalAnswer()) break;
+                roundLimitReached = true;
+                messages.Add(new ChatModelMessage(ChatModelRoles.System,
+                    "This is the final answer round. Do not request or execute tools. " +
+                    "Use only live tool results from this request for provider or booking claims, never historical or seeded answers. " +
+                    "Summarize completed results, explain any incomplete work, and ask a focused clarification if needed. " +
+                    "Do not invent facts or imply that skipped tools completed."));
+            }
             telemetry.RoundStarted();
-            var response = await client.ChatAsync(messages, toolDefinitions, cancellationToken);
+            var response = await client.ChatAsync(messages, lastCall ? null : toolDefinitions, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
             var assistantMsg = response.Message;
             if (assistantMsg.Role != ChatModelRoles.Assistant
@@ -203,6 +218,14 @@ public sealed class AiAssistantService : IAiAssistantService
                 finalContent = assistantMsg.Content;
                 break;
             }
+            if (lastCall)
+            {
+                _logger.LogWarning(
+                    "Round {Round}: Model returned {ToolCallCount} tool calls, but the limit for model call is reached.",
+                    round + 1, assistantMsg.ToolCalls.Count);
+                finalContent = defaultFallback;
+                break;
+            }
 
             _logger.LogInformation("Round {Round}: Assistant requested {ToolCallCount} tool calls", 
                 round + 1, assistantMsg.ToolCalls.Count);
@@ -211,6 +234,12 @@ public sealed class AiAssistantService : IAiAssistantService
             foreach (var toolCall in assistantMsg.ToolCalls)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                if (workingBudgetExhausted)
+                {
+                    messages.Add(new ChatModelMessage(
+                        ChatModelRoles.Tool, budgetExhaustedToolResult, toolCallId: toolCall.Id));
+                    continue;
+                }
                 var toolName = toolCall.Name;
                 if (richMode && string.Equals(
                         toolName, SearchFilterGrounding.SearchToolName,
@@ -223,12 +252,24 @@ public sealed class AiAssistantService : IAiAssistantService
                     }
                     if (!marketplaceSearchExecuted)
                     {
-                        var searchResult = await _searchOrchestrator.RunAsync(
-                            new SearchRequestContext(
-                                request, userHistory, capturedCatalog, client,
-                                () => TimeSpan.FromSeconds(client.Profile.RequestTimeoutSeconds) - elapsed.Elapsed,
-                                budget, executionContext),
-                            cancellationToken);
+                        SearchResult searchResult;
+                        try
+                        {
+                            searchResult = await _searchOrchestrator.RunAsync(
+                                new SearchRequestContext(
+                                    request, userHistory, capturedCatalog, client,
+                                    () => TimeSpan.FromSeconds(client.Profile.RequestTimeoutSeconds) - elapsed.Elapsed,
+                                    budget, executionContext),
+                                cancellationToken);
+                        }
+                        catch (RoundBudgetExceededException)
+                        {
+                            workingBudgetExhausted = true;
+                            _logger.LogWarning("Working-round budget exhausted during search orchestration");
+                            messages.Add(new ChatModelMessage(
+                                ChatModelRoles.Tool, budgetExhaustedToolResult, toolCallId: toolCall.Id));
+                            continue;
+                        }
                         if (searchResult is not SearchResult.Results search)
                         {
                             if (searchResult is not SearchResult.Unavailable)
@@ -312,9 +353,7 @@ public sealed class AiAssistantService : IAiAssistantService
         }
 
         // Seeded and historical answers are never a fallback for an exhausted live loop.
-        const string defaultFallback = "I wasn't able to find a complete answer — the data may be unavailable or the request needs more detail. Please try rephrasing.";
-
-        var roundLimitReached = finalContent is null;
+        roundLimitReached |= finalContent is null;
         finalContent ??= defaultFallback;
         //if (richMode && capturedCatalog is null && executedToolNames.Count == 0)
         //    return SafeAnswer(model, "Category matching is temporarily unavailable. Please try again shortly.");

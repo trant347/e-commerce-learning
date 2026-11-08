@@ -1,13 +1,26 @@
 namespace ai_assistant_service.Services;
 
-/// <summary>One request-wide limit shared by category, filter, repair and conversational model calls.</summary>
+/// <summary>One shared decision/model limit, with one round reserved for the final answer.</summary>
 public sealed class RequestRoundBudget(int maximumRounds)
 {
+    private readonly int _workingRoundLimit = maximumRounds >= 1
+        ? maximumRounds - 1
+        : throw new ArgumentOutOfRangeException(nameof(maximumRounds));
     private int _spent;
     private int _repairClaimed;
+    private bool _finalAnswerSpent;
+    private readonly object _lock = new();
 
-    public bool TrySpend() =>
-        Interlocked.Increment(ref _spent) <= maximumRounds;
+    public bool TrySpend()
+    {
+        lock (_lock)
+        {
+            if (_finalAnswerSpent || _spent >= _workingRoundLimit)
+                return false;
+            _spent++;
+            return true;
+        }
+    }
 
     public bool TryClaimRepair() =>
         Interlocked.CompareExchange(ref _repairClaimed, 1, 0) == 0;
@@ -16,6 +29,23 @@ public sealed class RequestRoundBudget(int maximumRounds)
     {
         if (!TrySpend())
             throw new RoundBudgetExceededException();
+    }
+
+    public bool TrySpendFinalAnswer()
+    {
+        lock (_lock)
+        {
+            if (_finalAnswerSpent)
+                return false;
+            _finalAnswerSpent = true;
+            return true;
+        }
+    }
+
+    public bool MaxCallReached()
+    {
+        lock (_lock)
+            return _finalAnswerSpent || _spent >= _workingRoundLimit;
     }
 }
 

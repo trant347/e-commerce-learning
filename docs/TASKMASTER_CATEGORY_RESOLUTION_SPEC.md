@@ -22,7 +22,7 @@
 > On-demand amendment (November 7, 2026): rich-catalog matching now runs only
 > when the conversational model requests marketplace search. See
 > [on-demand search](AI_SEARCH_ON_DEMAND_DISCUSSION.md) for implemented placement,
-> request-local search tracking, and the remaining budget/rollout work.
+> request-local search tracking, the budget policy, and remaining rollout work.
 > The category-validation contracts here still apply before retrieval.
 >
 > Superseded proposals: interim multi-category search, object/action scoring,
@@ -545,9 +545,12 @@ are not output-repair candidates. Never reset the end-to-end deadline or
 silently fall back to another model/provider. Propagate caller cancellation.
 Category failure produces explicit safe unavailability and no provider search.
 
-The request-wide five-round budget is shared by Decisions calls (including
-the one eligible malformed-answer repair), structured chat category/filter
-turns and final conversation/tool rounds. The single repair allowance is
+The request-wide five-round budget permits four working rounds shared by
+Decisions calls (including the one eligible malformed-answer repair),
+structured chat category/filter turns, and conversational tool selection.
+One round is reserved for a tool-free final answer. Nested working-budget
+exhaustion completes unfinished tool calls with safe errors before finalization;
+those skipped calls are not executed-tool evidence. The single repair allowance is
 shared across category and filter output; malformed HTTP 200 answer data is
 repairable, but HTTP 200 error envelopes, oversized bodies and non-2xx
 responses are not. Each decision attempt receives the remaining request
