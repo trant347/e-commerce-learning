@@ -545,7 +545,7 @@ are not output-repair candidates. Never reset the end-to-end deadline or
 silently fall back to another model/provider. Propagate caller cancellation.
 Category failure produces explicit safe unavailability and no provider search.
 
-The request-wide five-round budget permits four working rounds shared by
+The request-wide ten-round budget permits nine working rounds shared by
 Decisions calls (including the one eligible malformed-answer repair),
 structured chat category/filter turns, and conversational tool selection.
 One round is reserved for a tool-free final answer. Nested working-budget

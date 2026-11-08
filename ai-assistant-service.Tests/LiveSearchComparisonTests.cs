@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using ai_assistant_service.Configuration;
 using ai_assistant_service.Contracts;
+using ai_assistant_service.Services;
 using ai_assistant_service.Services.ChatModels;
 using ai_assistant_service.Services.Clients;
 using ai_assistant_service.Services.Contracts;
@@ -55,10 +56,12 @@ public partial class CategoryFirstIntegrationTests
                     var bookings = new ComparisonTool("get_bookings");
                     var unusedModel = new RecordingChat(_ => throw new InvalidOperationException());
                     var jev = new RecordingJev(_ => throw new InvalidOperationException("No paid Jev calls"));
+                    OutcomeRecordingSearch? searchOutcomes = null;
                     var service = Service(unusedModel, jev, new RecordingTool("search_task_masters", "[]"),
                         bookings, semanticProvider: "ChatModel", chatOverride: client,
                         configureRegistry: registry => registry.Register(search),
-                        onDemandSearchEnabled: enabled);
+                        onDemandSearchEnabled: enabled,
+                        decorateSearch: inner => searchOutcomes = new OutcomeRecordingSearch(inner));
                     var elapsed = Stopwatch.StartNew();
                     var response = await service.ChatAsync(new ChatRequest { Message = scenario.Message },
                         Context, CancellationToken.None);
@@ -72,7 +75,8 @@ public partial class CategoryFirstIntegrationTests
                     samples.Add(new ComparisonSample(scenario.Id, enabled ? "on_demand" : "eager",
                         repetition + 1, elapsed.Elapsed.TotalSeconds, adapter.Rounds, adapter.InputTokens,
                         adapter.OutputTokens, adapter.UsageReportedRounds, adapter.Failures,
-                        search.Calls, bookings.Calls, completed));
+                        search.Calls, bookings.Calls, completed, searchOutcomes!.Outcomes.ToArray(),
+                        searchOutcomes.BudgetExhausted, adapter.FinalAnswerRoundUsed));
                     await File.WriteAllTextAsync(reportPath, JsonSerializer.Serialize(new
                     {
                         measuredAtUtc = DateTimeOffset.UtcNow,
@@ -82,6 +86,7 @@ public partial class CategoryFirstIntegrationTests
                         roundTimeoutSeconds = 600,
                         requestTimeoutSeconds = 3000,
                         maxOutputTokens = 1024,
+                        maxRequestRounds = 10,
                         scope = "Live local model; fixed single-category catalog and empty search/booking fixtures; not full-stack or Jev evaluation.",
                         samples
                     }, new JsonSerializerOptions { WriteIndented = true }));
@@ -96,7 +101,39 @@ public partial class CategoryFirstIntegrationTests
     private sealed record ComparisonSample(
         string Scenario, string Flow, int Repetition, double Seconds, int Rounds,
         long InputTokens, long OutputTokens, int UsageReportedRounds, int Failures,
-        int SearchCalls, int BookingCalls, bool ExpectedWorkCompleted);
+        int SearchCalls, int BookingCalls, bool ExpectedWorkCompleted,
+        string[] SearchOutcomes, bool SearchBudgetExhausted, bool FinalAnswerRoundUsed);
+
+    private sealed class OutcomeRecordingSearch(ISearchOrchestrator inner) : ISearchOrchestrator
+    {
+        public List<string> Outcomes { get; } = [];
+        public bool BudgetExhausted { get; private set; }
+
+        public async Task<SearchResult> RunAsync(SearchRequestContext context,
+            CancellationToken cancellationToken = default)
+        {
+            try
+            {
+                var result = await inner.RunAsync(context, cancellationToken);
+                Outcomes.Add(result switch
+                {
+                    SearchResult.Results => "results",
+                    SearchResult.NeedsClarification { Reason: SearchClarificationReason.Filters } => "filter_clarification",
+                    SearchResult.NeedsClarification => "category_clarification",
+                    SearchResult.NoMatch => "no_match",
+                    SearchResult.NotApplicable => "not_applicable",
+                    SearchResult.Unavailable => "unavailable",
+                    _ => throw new InvalidOperationException("Unknown search outcome")
+                });
+                return result;
+            }
+            catch (RoundBudgetExceededException)
+            {
+                BudgetExhausted = true;
+                throw;
+            }
+        }
+    }
 
     private sealed class UsageRecordingClient(IChatModelClient inner) : IChatModelClient
     {
@@ -105,10 +142,14 @@ public partial class CategoryFirstIntegrationTests
         public long OutputTokens { get; private set; }
         public int UsageReportedRounds { get; private set; }
         public int Failures { get; private set; }
+        public bool FinalAnswerRoundUsed { get; private set; }
 
         public async Task<ChatModelResponse> ChatAsync(ChatModelRequest request, CancellationToken token)
         {
             Rounds++;
+            FinalAnswerRoundUsed |= request.Messages.Any(message =>
+                message.Role == ChatModelRoles.System
+                && message.Content?.StartsWith("This is the final answer round.", StringComparison.Ordinal) == true);
             try
             {
                 var response = await inner.ChatAsync(request, token);

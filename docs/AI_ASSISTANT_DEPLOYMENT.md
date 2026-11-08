@@ -52,7 +52,7 @@ It defaults to `false` and takes effect when the assistant restarts.
 
 Both rich-mode paths discard model search arguments, use the captured catalog,
 allow at most one completed marketplace retrieval per request, and share the
-four-working plus one-tool-free-final round budget and original deadline.
+nine-working plus one-tool-free-final round budget and original deadline.
 Neither path falls through to unvalidated search when the catalog is unavailable.
 The flag does not authorize Jev or change its separate model/catalog/policy gates.
 
@@ -83,7 +83,8 @@ The opt-in test uses the production Ollama adapter and chat/search pipeline,
 empty search/booking fixtures. It warms the model, alternates flow order, and
 runs five repetitions of each scenario per flow. The JSON records timings,
 attempted model rounds, provider-reported input/output tokens, usage coverage,
-adapter failures, retrieval/booking counts and expected-work completion.
+adapter failures, retrieval/booking counts, expected-work completion, typed
+search outcomes, search-budget exhaustion and use of the reserved final round.
 It never calls paid providers or changes marketplace data. Default tests skip
 this network experiment. A passing experiment means measurement completed,
 not that rollout was approved; failed/incomplete samples must remain included.

@@ -335,7 +335,7 @@ but avoids category-resolution work for messages that do not need search.
 
 These counts include category-decision rounds even when Jev, rather than the
 chat model, performs them. A shared repair allowance can add one round.
-`RequestRoundBudget(MaxToolRounds)` allows four working decision/model rounds
+`RequestRoundBudget(MaxToolRounds)` allows nine working decision/model rounds
 and one reserved, tool-free final-answer round under the original request
 deadline. Category decisions, extraction, and their shared repair allowance
 spend only working rounds. Failed spending attempts do not change the counter,
@@ -369,9 +369,9 @@ concern described in `AI_HIRING_AGENT_SPEC.md`.
    user-authored evidence or a structured confirmation.
 3. When a user refers to a previous candidate, should the system refresh that
    profile, repeat search, or ask for clarification?
-4. Does measured multi-step usage justify changing the implemented four-working
-   plus one-final round policy? A repaired search leaves no working round for
-   another conversational tool-selection step.
+4. Does representative multi-step usage justify retaining the ten-round cap
+   (nine working plus one final)? The 2026-11-08 retest raises the previous
+   five-round cap without extending deadlines or the single repair allowance.
 5. Does a representative full-stack evaluation with the deployed model/catalog
    meet operator-approved quality, latency and spend limits? The separate flag
    and controlled local comparison exist; current evidence does not approve rollout.
@@ -402,7 +402,7 @@ are explicitly out of scope for that deliverable.
    the post-search reminder.)
 6. **Align budgets and deadlines.** Account for tool selection, category
    resolution, extraction, and final answer within the same request budget.
-   (Completed: four shared working rounds plus one reserved final-answer round,
+   (Completed: nine shared working rounds plus one reserved final-answer round,
    one repair allowance, safe completion of unfinished tool exchanges, and the
    original request deadline. Task 8 records the local comparison; representative
    full-stack evaluation remains required.)
@@ -416,7 +416,7 @@ are explicitly out of scope for that deliverable.
    fallback, regression coverage and opt-in live local Ollama comparison.
    Local evaluation completed 2026-11-08; release remains blocked as recorded below.)
 
-### Task 8 comparison and rollout decision
+### Task 8 initial five-round comparison and rollout decision
 
 **Decision: NO-GO.** Keep `AI_ON_DEMAND_SEARCH_ENABLED=false`. The flag and
 comparison are implemented; enabling a deployed environment is not approved
@@ -425,7 +425,8 @@ by these measurements. No running service was switched to on-demand.
 Measured locally on 2026-11-08 with Ollama `qwen3:8b` and `ChatModel` category
 decisions, using the production adapter, orchestrator and chat loop. Both flows
 used the same 600-second round timeout, 3000-second request deadline,
-1024-output-token cap and four-working plus one-final round budget.
+1024-output-token cap and the then-current four-working plus one-final round
+budget. This table is retained as the five-round baseline for the ten-round retest.
 The model was loaded before measurement; flow order alternated over five
 repetitions of four scenarios (40 requests, 115 model rounds). Provider usage
 was present for all 115 rounds; no adapter failures occurred.
@@ -484,6 +485,57 @@ chosen artifact path; default tests skip network execution. After approval,
 enable only in the intended deployment, check readiness and representative
 behavior, then widen. Roll back by setting the flag to `false` and restarting
 the assistant, without bypassing rich-mode validation.
+
+### Ten-round retest (2026-11-08)
+
+At the user's request, the shared cap was increased from five to **ten**:
+nine working decision/model rounds plus one reserved tool-free final-answer
+round. The request deadline, per-round timeout, output-token limit, single
+repair allowance and search validation are unchanged. This is the current
+source-code cap; no running assistant deployment was rebuilt or switched.
+
+Repeated the same 40 live local Ollama requests with the same fixtures and
+alternating flow order. Added metadata-only observation of typed search
+outcomes, search-budget exhaustion and reserved-final-round use.
+All 113 model calls reported usage, no adapter failures occurred, **no search
+exhausted its budget**, and **no request used the reserved final round**.
+The largest observed request used only five model calls.
+
+The definitions and limitations of the initial table also apply here.
+
+| Scenario | Flow | Median seconds (range) | Model rounds | Input tokens | Output tokens | Expected work completed |
+|---|---|---|---|---|---|---|
+| Find a carpenter | Eager | 1.239 (1.210-1.580) | 3 | 861 | 55 | 5/5 |
+| Find a carpenter | On-demand | 1.707 (1.672-1.733) | 4 | 1342 | 79.4 | 5/5 |
+| Carpenter in Chicago, IL under $50/hour | Eager | 2.265 (2.199-2.648) | 3.2 | 877.2 | 139.4 | 1/5 |
+| Carpenter in Chicago, IL under $50/hour | On-demand | 2.992 (2.935-3.756) | 4.4 | 1405.4 | 188.4 | 2/5 |
+| Hello | Eager | 0.703 (0.692-0.724) | 2 | 486 | 28 | 5/5 |
+| Hello | On-demand | 0.279 (0.274-0.329) | 1 | 398 | 10 | 5/5 |
+| Show my bookings | Eager | 0.963 (0.944-0.980) | 3 | 840 | 42.4 | 5/5 |
+| Show my bookings | On-demand | 0.586 (0.571-0.721) | 2 | 830 | 26.2 | 5/5 |
+
+All seven incomplete constrained searches returned `filter_clarification`:
+four eager requests and three on-demand requests. They ended after three
+(eager) or four (on-demand) model calls with unused working rounds. The
+orchestrator requested clarification during filter extraction/validation,
+not because the request hit the round cap. This observation identifies the
+pipeline stage, not the specific rejected/missing filter or underlying
+model-output defect; prompts and filter payloads were not persisted.
+
+On-demand constrained completion stayed **2/5** versus the five-round run's
+**2/5**. Eager completion varied from **3/5** to **1/5**. These small,
+nondeterministic samples do not establish that increasing the cap worsened
+eager quality, but they provide no evidence that extra rounds fix constrained
+retrieval. Successful unfiltered retrieval, greetings and bookings remained
+5/5 in both flows.
+
+**Decision remains NO-GO.** The requested ten-round cap is retained in source
+for further evaluation; it is not a demonstrated reliability fix. Spare
+rounds do not override deterministic filter clarification or authorize extra
+repairs. Investigate filter extraction/validation rather than bypassing it.
+Longer multi-step conversations may consume the additional rounds and cost
+more, but must still fit the original deadline. The default-off gate and
+full-stack/model-specific approval requirements are unchanged.
 
 ### Phase 2 - Follow-up context
 

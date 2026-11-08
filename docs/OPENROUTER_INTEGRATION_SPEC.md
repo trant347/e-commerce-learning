@@ -113,7 +113,8 @@ chat foundation; they do not implicitly implement Jev.
 3. Sends all registered local and MCP tool definitions to the model.
 4. Executes requested tools with an immutable `ToolExecutionContext`.
 5. Removes ungrounded search filters before tool execution.
-6. Repeats the model/tool loop for at most five rounds.
+6. Shares at most ten decision/model rounds, with one reserved for tool-free
+   finalization, under the original request deadline.
 7. Derives `sources` and TaskMaster `mentions` only from tools executed for the
    current request.
 
@@ -393,7 +394,7 @@ sequenceDiagram
     Resolver-->>Assistant: task-bound client + immutable profile
     Note over Assistant: Create one request-wide deadline<br/>from RequestTimeoutSeconds
 
-    loop Up to five model/tool rounds
+    loop Within ten shared decision/model rounds
         Assistant->>TaskClient: ChatAsync(messages, tools, requestToken)
         Note over TaskClient: Link request token with one<br/>TimeoutSeconds round budget
         TaskClient->>Adapter: ChatModelRequest(profile model and output limit)
@@ -686,8 +687,9 @@ Rules:
   in local Ollama Compose when migrating the current settings.
 - `RequestTimeoutSeconds` is a separate end-to-end budget covering prompt
   preparation, all rounds, and tool execution. Default to 300 seconds; local
-  Ollama Compose uses 3000 seconds to retain the existing five-round inference
-  allowance. OpenRouter Compose uses 60 seconds per round and 300 end-to-end.
+  Ollama Compose uses 3000 seconds. Increasing the shared round cap to ten does
+  not extend that deadline. OpenRouter Compose uses 60 seconds per round and
+  300 end-to-end.
 - Validate both timeouts and `MaxOutputTokens` in each profile as positive; its
   request budget must be at least the round budget. Constrain `MaxRetries` to 0 or 1 and require
   `RequireParameters=true` in this phase.
@@ -975,7 +977,8 @@ task-bound client, and verify:
 - A returned tool call executes through `ToolRegistry`.
 - The matching tool-call ID is included in the subsequent tool result.
 - Multiple tool calls retain identity and order.
-- The five-round guard remains effective.
+- The ten-round shared guard remains effective, reserving one tool-free final
+  round and never extending the request deadline.
 - Tool failures remain safe and do not leak internal details.
 - Sources and mentions still derive only from tools executed for this request.
 - Caller cancellation is propagated.
