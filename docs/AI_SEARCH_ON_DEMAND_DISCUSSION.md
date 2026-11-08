@@ -279,10 +279,12 @@ to fill it with a guess. Model choice must not bypass the confidence policy.
 
 ## Proposed Phase 2: follow-up context
 
-The confirmed service-continuity and explicit Seattle-plus-Chicago use case
-has a [proposed follow-up/two-city specification](AI_SEARCH_FOLLOW_UP_MULTI_CITY_SPEC.md).
-It is a narrow Phase 2 slice, not implementation or release approval; the
-earlier bare-confirmation/booking behavior remains outside its scope.
+The service-continuity and single-location refinement use case has a
+[proposed follow-up/location specification](AI_SEARCH_FOLLOW_UP_LOCATION_SPEC.md).
+After scope clarification, "Seattle too" means a new Seattle-only search,
+not a repeat of Chicago or a combined two-city query. This is a narrow Phase 2
+slice, not implementation or release approval; multi-city retrieval and the
+earlier bare-confirmation/booking behavior remain outside its scope.
 
 Moving search alone does not solve context loss. The system also needs to
 interpret responses such as "yes," "that person," and "try Houston instead."
