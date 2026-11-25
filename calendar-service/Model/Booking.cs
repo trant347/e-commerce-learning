@@ -81,6 +81,8 @@ namespace calendar_service.Model
         /// </summary>
         public string? ProofFileUrl { get; set; }
 
+        public BookingReview? Review { get; set; }
+
         /// <summary>
         /// Amount the TaskMaster is invoicing the requester for. Defaults to
         /// <see cref="OfferedTotalAmount"/> at submission time but the TaskMaster may

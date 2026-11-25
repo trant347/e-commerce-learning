@@ -176,6 +176,13 @@ namespace calendar_service.Tests
             RequestMessage = "please come",
             ResponseMessage = "on my way",
             ProofFileUrl = "proof.jpg",
+            Review = new BookingReview
+            {
+                Id = "review-1",
+                Rating = 4,
+                Comment = "Helpful",
+                CreatedAt = new DateTime(2026, 8, 24, 1, 0, 0, DateTimeKind.Utc)
+            },
             InvoiceAmount = 150m,
             PaymentTransactionId = "txn-1",
             CreatedAt = new DateTime(2026, 8, 1, 0, 0, 0, DateTimeKind.Utc),

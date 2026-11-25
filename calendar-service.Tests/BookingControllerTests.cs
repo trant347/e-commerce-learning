@@ -80,6 +80,22 @@ namespace calendar_service.Tests
 
         private static Mock<ISagaStateService> DefaultSagaStateServiceMock() => new();
 
+        [Fact]
+        public async Task GetTimetable_DoesNotExposeSavedReviewOrMutateBooking()
+        {
+            var booking = BookingReviewServiceTests.Eligible();
+            booking.Review = new BookingReview { Id = "private-review", Rating = 4, Comment = "private comment" };
+            var service = new Mock<IBookingService>();
+            service.Setup(s => s.GetTimetableAsync(TaskMasterId, Caller, false, false))
+                .ReturnsAsync(new List<Booking> { booking });
+            var controller = BuildController(service, new Mock<ITaskMasterApiClient>(), new Mock<INotificationProducer>());
+
+            var result = Assert.IsType<OkObjectResult>(await controller.GetTimetable(TaskMasterId));
+            var response = Assert.Single(Assert.IsType<List<BookingResponse>>(result.Value));
+            Assert.Null(response.Review);
+            Assert.NotNull(booking.Review);
+        }
+
         /// <summary>
         /// Runs an action the way the MVC pipeline does. Domain services signal failure with
         /// exceptions and <see cref="BookingExceptionFilter"/> maps them to status codes, so a

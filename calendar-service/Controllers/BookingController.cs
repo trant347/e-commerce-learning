@@ -89,7 +89,12 @@ namespace calendar_service.Controllers
                 && string.Equals(caller, tm!.OwnerUsername, StringComparison.OrdinalIgnoreCase);
 
             var slots = await _service.GetTimetableAsync(taskMasterId, caller, isAdmin, callerIsOwner);
-            return Ok(BookingResponse.FromMany(slots));
+            var responses = BookingResponse.FromMany(slots);
+            foreach (var response in responses)
+            {
+                response.Review = null;
+            }
+            return Ok(responses);
         }
 
         /// <summary>
