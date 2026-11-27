@@ -10,6 +10,9 @@ namespace calendar_service.Services.Implementation
 {
     public sealed class BookingReviewService : IBookingReviewService
     {
+        private const string ProfileReviewIndex = "taskmaster_reviews_newest";
+        private static readonly FilterDefinition<Booking> Reviewed =
+            Builders<Booking>.Filter.Type(b => b.Review, BsonType.Document);
         private readonly IMongoCollection<Booking> _collection;
 
         public BookingReviewService(IMongoDBService database)
@@ -22,9 +25,52 @@ namespace calendar_service.Services.Implementation
                     .Descending(b => b.Id),
                 new CreateIndexOptions<Booking>
                 {
-                    Name = "taskmaster_reviews_newest",
-                    PartialFilterExpression = Builders<Booking>.Filter.Type(b => b.Review, BsonType.Document)
+                    Name = ProfileReviewIndex,
+                    PartialFilterExpression = Reviewed
                 }));
+        }
+
+        public async Task<TaskMasterReviewsResponse> ListForTaskMasterAsync(
+            string taskMasterId, int page, int pageSize, CancellationToken cancellationToken = default)
+        {
+            // Match and sort before the facet so both branches use the partial index's ordered input.
+            var result = await _collection.Aggregate(new AggregateOptions { Hint = ProfileReviewIndex })
+                .Match(Builders<Booking>.Filter.Eq(b => b.TaskMasterId, taskMasterId) & Reviewed)
+                .Sort(Builders<Booking>.Sort.Descending(b => b.Review!.CreatedAt).Descending(b => b.Id))
+                .Project(new BsonDocument
+                {
+                    { "_id", 0 }, { "id", "$Review._id" }, { "rating", "$Review.Rating" },
+                    { "comment", "$Review.Comment" }, { "createdAt", "$Review.CreatedAt" }
+                })
+                .AppendStage<BsonDocument>(new BsonDocument("$facet", new BsonDocument
+                {
+                    { "items", new BsonArray
+                        {
+                            new BsonDocument("$skip", (page - 1) * pageSize),
+                            new BsonDocument("$limit", pageSize)
+                        }
+                    },
+                    { "summary", new BsonArray
+                        {
+                            new BsonDocument("$group", new BsonDocument
+                            {
+                                { "_id", BsonNull.Value },
+                                { "count", new BsonDocument("$sum", 1) },
+                                { "average", new BsonDocument("$avg", "$rating") }
+                            })
+                        }
+                    }
+                }))
+                .SingleAsync(cancellationToken);
+
+            var items = result["items"].AsBsonArray.Select(item => new PublicBookingReviewResponse(
+                item["id"].AsString,
+                item["rating"].AsInt32,
+                item.AsBsonDocument.GetValue("comment", BsonNull.Value) is { IsBsonNull: false } comment
+                    ? comment.AsString : null,
+                item["createdAt"].ToUniversalTime())).ToArray();
+            var summary = result["summary"].AsBsonArray.SingleOrDefault();
+            return new(items, page, pageSize, summary?["count"].ToInt64() ?? 0, summary?["average"].ToDouble());
         }
 
         public async Task<BookingReviewSubmission> SubmitAsync(

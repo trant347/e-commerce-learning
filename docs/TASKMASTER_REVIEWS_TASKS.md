@@ -1,6 +1,6 @@
 # TaskMaster Review Implementation Tasks
 
-Status: **Task 1 complete; tasks 2-5 not started.**
+Status: **Tasks 1-2 complete; tasks 3-5 not started.**
 
 Source of truth: [TaskMaster Booking Reviews Specification](TASKMASTER_REVIEWS_SPEC.md).
 Checked items are implemented and verified; unchecked items describe future work.
@@ -26,11 +26,9 @@ changes separate. Do not implement review-dependent payment transitions.
 **Done when:** one authorized review can be durably saved exactly once without
 changing booking/payment state, including under competing submissions.
 
-Verified with the calendar-service suite (237 passing tests, including five real
-MongoDB integration tests) and calendar-service build. Review data is excluded
-from timetable responses; dedicated review HTTP routes and public DTOs remain
-task 2. Existing payment updates already set individual fields, so no financial
-transition changes were needed.
+Verified with the calendar-service suite and calendar-service build. Review data
+is excluded from timetable responses. Existing payment updates already set
+individual fields, so no financial transition changes were needed.
 
 The `taskmaster_reviews_newest` partial index is created idempotently when
 `BookingReviewService` is first resolved. It indexes `TaskMasterId` ascending,
@@ -42,30 +40,35 @@ CI supplies MongoDB 6 for integration tests. Locally, set
 `CALENDAR_REVIEW_TEST_MONGO` to an isolated MongoDB 6+ test server connection
 string before running `dotnet test` from `calendar-service.Tests`. The tests
 create and remove only their unique `calendar_review_test_*` databases. Without
-this variable, the five MongoDB tests explicitly skip; unit tests still run.
+this variable, the MongoDB tests explicitly skip; tests that do not need MongoDB
+still run.
 
 ## 2. Review HTTP API and profile read model
 
 Depends on task 1.
 
-- [ ] Add a dedicated review controller with the write and profile-read routes
+- [x] Add a dedicated review controller with the write and profile-read routes
   specified in the spec. Explicitly enforce authenticated identities.
-- [ ] Return the defined status codes and existing-style field errors without
+- [x] Return the defined status codes and existing-style field errors without
   exposing private booking state to unauthorized callers.
-- [ ] Add explicit private/public review DTOs; ensure public reads never serialize
+- [x] Add explicit private/public review DTOs; ensure public reads never serialize
   booking entities. Audit timetable mappings for unintended review exposure.
-- [ ] Implement indexed newest-first paging and an all-review count/average using
+- [x] Implement indexed newest-first paging and an all-review count/average using
   bounded queries, including input limits and the no-reviews response.
-- [ ] Confirm BFF calendar proxy forwarding for both routes. Change it only if
+- [x] Confirm BFF calendar proxy forwarding for both routes. Change it only if
   required; do not introduce a second browser-facing prefix.
-- [ ] Add API tests for identity/ownership, invalid payload types, extreme-rating
+- [x] Add API tests for identity/ownership, invalid payload types, extreme-rating
   comment enforcement, duplicate behavior, profile scoping, ordering, pagination,
   summary correctness, empty results, and public DTO privacy.
-- [ ] Keep existing `BookingResponseTests` coverage and booking endpoint behavior
+- [x] Keep existing `BookingResponseTests` coverage and booking endpoint behavior
   passing after adding the nullable review field.
 
 **Done when:** authenticated clients can submit/read reviews through the BFF, and
 public review reads reveal only the specified safe fields.
+
+Verified with 241 passing calendar tests, including seven real MongoDB tests,
+and a BFF smoke check covering both routes, bearer headers, the review body,
+paging parameters, and upstream statuses. No BFF changes were needed.
 
 ## 3. Optional review form beside proof
 

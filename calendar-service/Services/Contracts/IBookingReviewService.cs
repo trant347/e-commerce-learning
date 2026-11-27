@@ -10,6 +10,9 @@ namespace calendar_service.Services.Contracts
             string? callerUsername,
             SubmitBookingReviewRequest? request,
             CancellationToken cancellationToken = default);
+
+        Task<TaskMasterReviewsResponse> ListForTaskMasterAsync(
+            string taskMasterId, int page, int pageSize, CancellationToken cancellationToken = default);
     }
 
     public enum BookingReviewSubmissionOutcome

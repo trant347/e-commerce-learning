@@ -1,7 +1,7 @@
 # TaskMaster Booking Reviews Specification
 
-Status: **Partially implemented - task 1 (model and atomic persistence) complete;
-review HTTP API and frontend remain proposed.**
+Status: **Partially implemented - model, atomic persistence, and review HTTP API
+(tasks 1-2) complete; frontend and rollout verification remain.**
 
 Implementation checklist: [TaskMaster Review Tasks](TASKMASTER_REVIEWS_TASKS.md).
 
@@ -20,9 +20,10 @@ Confirmed rules:
 - Reviewing is optional and never gates payment, escrow release, or completion.
 - No review editing/deletion, TaskMaster replies, or moderation UI in this version.
 
-Persistence and service validation below are implemented; the review HTTP API
-and frontend describe planned behavior. "Public" means visible to anyone who can view the existing TaskMaster
-profile; this feature does not introduce anonymous access to authenticated pages.
+Persistence, service validation, and the review HTTP API below are implemented;
+the frontend describes planned behavior. "Public" means visible to anyone who
+can view the existing TaskMaster profile; this feature does not introduce
+anonymous access to authenticated pages.
 
 ## 2. Current implementation
 
@@ -196,7 +197,7 @@ Downstream route: `GET /api/taskmasters/{taskMasterId}/reviews`.
 - Defaults: page 1, page size 10. Accept page 1-1,000 and page size 1-50;
   invalid values/IDs return `400`. A valid page beyond available results is empty.
 - Aggregate average/count across all saved reviews for this TaskMaster, not just
-  the current page; prefer one aggregation with bounded page and summary facets.
+  the current page. One indexed aggregation produces the bounded page and summary.
 - No reviews: `items: []`, `totalCount: 0`, `averageRating: null`.
 - A well-formed ID with no matching reviews also returns that empty response.
   Existing product lookup remains responsible for profile existence.

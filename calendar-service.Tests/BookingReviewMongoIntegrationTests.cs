@@ -1,3 +1,5 @@
+using System.Net;
+using System.Text.Json;
 using calendar_service.Model;
 using calendar_service.Contracts;
 using calendar_service.Services.Contracts;
@@ -148,6 +150,144 @@ namespace calendar_service.Tests
             Assert.Single(read);
             Assert.Equal(booking.Id, read[0].Id);
         }
+
+        [MongoReviewFact]
+        public async Task ReviewWriteHttp_EnforcesOwnershipEligibilityValidationAndRetries()
+        {
+            var booking = BookingReviewServiceTests.Eligible();
+            await InsertLegacyAsync(booking);
+            var ineligible = BookingReviewServiceTests.Eligible();
+            ineligible.Id = ObjectId.GenerateNewId().ToString();
+            ineligible.Status = Booking.StatusImplemented;
+            await _bookings.InsertOneAsync(ineligible);
+            await using var api = await ReviewApi.StartAsync(new BookingReviewService(DatabaseAdapter()));
+            var path = $"/api/booking/{booking.Id}/review";
+            var caller = api.Token(" ALICE ");
+            const string valid = """{"rating":5,"comment":"  Excellent work  "}""";
+
+            foreach (var token in new[] { api.Token(booking.TaskMasterUsername), api.Token("other", "ROLE_ADMIN") })
+            {
+                using var forbidden = await api.SendAsync(HttpMethod.Post, path, token, valid);
+                Assert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);
+                Assert.DoesNotContain("Excellent work", await forbidden.Content.ReadAsStringAsync());
+            }
+
+            foreach (var (body, field) in new[]
+            {
+                ("null", "body"), ("{}", "rating"), ("""{"rating":null}""", "rating"),
+                ("""{"rating":"5"}""", "rating"), ("""{"rating":3.5}""", "rating"),
+                ("""{"rating":true}""", "rating"), ("""{"rating":6}""", "rating"),
+                ("""{"rating":3,"comment":7}""", "comment"), ("""{"rating":1}""", "comment"),
+                ("""{"rating":5,"comment":" \t "}""", "comment")
+            })
+            {
+                using var invalid = await api.SendAsync(HttpMethod.Post, path, caller, body);
+                await ReviewApi.AssertFieldErrorAsync(invalid, field);
+            }
+            using var badId = await api.SendAsync(HttpMethod.Post, "/api/booking/bad-id/review", caller, valid);
+            await ReviewApi.AssertFieldErrorAsync(badId, "bookingId");
+            using var missing = await api.SendAsync(HttpMethod.Post,
+                $"/api/booking/{ObjectId.GenerateNewId()}/review", caller, valid);
+            Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
+            using var conflict = await api.SendAsync(HttpMethod.Post,
+                $"/api/booking/{ineligible.Id}/review", caller, valid);
+            Assert.Equal(HttpStatusCode.Conflict, conflict.StatusCode);
+
+            using var created = await api.SendAsync(HttpMethod.Post, path, caller, valid);
+            Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+            using var retry = await api.SendAsync(HttpMethod.Post, path, caller,
+                """{"rating":5,"comment":"Excellent work"}""");
+            Assert.Equal(HttpStatusCode.OK, retry.StatusCode);
+            var saved = await created.Content.ReadAsStringAsync();
+            Assert.Equal(saved, await retry.Content.ReadAsStringAsync());
+            using var json = JsonDocument.Parse(saved);
+            AssertReviewFields(json.RootElement);
+            Assert.Equal("Excellent work", json.RootElement.GetProperty("comment").GetString());
+            using var changed = await api.SendAsync(HttpMethod.Post, path, caller, """{"rating":3}""");
+            Assert.Equal(HttpStatusCode.Conflict, changed.StatusCode);
+            using var forbiddenAfterReview = await api.SendAsync(HttpMethod.Post, path, api.Token("other"), valid);
+            Assert.Equal(HttpStatusCode.Forbidden, forbiddenAfterReview.StatusCode);
+            using var optional = await api.SendAsync(HttpMethod.Post,
+                $"/api/booking/{await InsertEligibleAsync()}/review", caller, """{"rating":3}""");
+            Assert.Equal(HttpStatusCode.Created, optional.StatusCode);
+        }
+
+        [MongoReviewFact]
+        public async Task ProfileReviewsHttp_PagesInStableOrderWithScopedTotalsAndSafeFields()
+        {
+            var time = new DateTime(2026, 8, 1, 0, 0, 0, DateTimeKind.Utc);
+            var older = ReviewedBooking("507f1f77bcf86cd799439019", "older", 1, time);
+            var tied = ReviewedBooking("507f1f77bcf86cd799439013", "tied", 5, time.AddDays(1));
+            var newest = ReviewedBooking("507f1f77bcf86cd799439014", "newest", 4, time.AddDays(1));
+            var other = ReviewedBooking("507f1f77bcf86cd799439015", "other", 4, time.AddDays(2));
+            other.TaskMasterId = ObjectId.GenerateNewId().ToString();
+            var unreviewed = BookingReviewServiceTests.Eligible();
+            unreviewed.Id = ObjectId.GenerateNewId().ToString();
+            await _bookings.InsertManyAsync(new[] { newest, older, tied, other, unreviewed });
+            var legacy = BookingReviewServiceTests.Eligible();
+            legacy.Id = ObjectId.GenerateNewId().ToString();
+            await InsertLegacyAsync(legacy);
+
+            await using var api = await ReviewApi.StartAsync(new BookingReviewService(DatabaseAdapter()));
+            var token = api.Token("profile-visitor");
+            var path = $"/api/taskmasters/{newest.TaskMasterId}/reviews";
+            await AssertPageAsync(path, 1, 10, 3, 10d / 3, "newest", "tied", "older");
+            await AssertPageAsync(path + "?pageSize=2", 1, 2, 3, 10d / 3, "newest", "tied");
+            await AssertPageAsync(path + "?page=2&pageSize=2", 2, 2, 3, 10d / 3, "older");
+            await AssertPageAsync(path + "?page=1000&pageSize=50", 1000, 50, 3, 10d / 3);
+            await AssertPageAsync($"/api/taskmasters/{ObjectId.GenerateNewId()}/reviews", 1, 10, 0, null);
+
+            async Task AssertPageAsync(string url, int page, int size, long count, double? average, params string[] ids)
+            {
+                using var response = await api.SendAsync(HttpMethod.Get, url, token);
+                var payload = await response.Content.ReadAsStringAsync();
+                Assert.True(response.StatusCode == HttpStatusCode.OK, payload);
+                using var json = JsonDocument.Parse(payload);
+                var root = json.RootElement;
+                Assert.Equal(new[] { "averageRating", "items", "page", "pageSize", "totalCount" },
+                    root.EnumerateObject().Select(p => p.Name).OrderBy(n => n, StringComparer.Ordinal));
+                Assert.Equal(page, root.GetProperty("page").GetInt32());
+                Assert.Equal(size, root.GetProperty("pageSize").GetInt32());
+                Assert.Equal(count, root.GetProperty("totalCount").GetInt64());
+                var avg = root.GetProperty("averageRating");
+                Assert.Equal(average, avg.ValueKind == JsonValueKind.Null ? (double?)null : avg.GetDouble());
+                var items = root.GetProperty("items").EnumerateArray().ToArray();
+                Assert.Equal(ids, items.Select(item => item.GetProperty("id").GetString()));
+                Assert.All(items, AssertReviewFields);
+                if (items.Length > 0 && ids[0] == "newest")
+                {
+                    Assert.Equal(4, items[0].GetProperty("rating").GetInt32());
+                    Assert.Equal(JsonValueKind.Null, items[0].GetProperty("comment").ValueKind);
+                    Assert.Equal(newest.Review!.CreatedAt, items[0].GetProperty("createdAt").GetDateTime());
+                }
+            }
+        }
+
+        private async Task<string> InsertEligibleAsync()
+        {
+            var booking = BookingReviewServiceTests.Eligible();
+            booking.Id = ObjectId.GenerateNewId().ToString();
+            await _bookings.InsertOneAsync(booking);
+            return booking.Id;
+        }
+
+        private static Booking ReviewedBooking(string bookingId, string reviewId, int rating, DateTime time)
+        {
+            var booking = BookingReviewServiceTests.Eligible();
+            booking.Id = bookingId;
+            booking.RequestMessage = "private booking message";
+            booking.EscrowId = Guid.NewGuid();
+            booking.Review = new BookingReview
+            {
+                Id = reviewId, Rating = rating, Comment = rating is 1 or 5 ? "<b>plain text</b>" : null,
+                CreatedAt = time
+            };
+            return booking;
+        }
+
+        private static void AssertReviewFields(JsonElement review) =>
+            Assert.Equal(new[] { "comment", "createdAt", "id", "rating" },
+                review.EnumerateObject().Select(p => p.Name).OrderBy(n => n, StringComparer.Ordinal));
 
         [MongoReviewFact]
         public async Task PaymentResultReplayAndReapplication_PreserveSavedReviewAndFinancialFields()

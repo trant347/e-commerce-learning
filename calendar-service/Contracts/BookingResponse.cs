@@ -38,7 +38,7 @@ namespace calendar_service.Contracts
         public string? RequestMessage { get; set; }
         public string? ResponseMessage { get; set; }
         public string? ProofFileUrl { get; set; }
-        public BookingReview? Review { get; set; }
+        public BookingReviewResponse? Review { get; set; }
         public decimal? InvoiceAmount { get; set; }
         public string? PaymentTransactionId { get; set; }
 
@@ -82,7 +82,7 @@ namespace calendar_service.Contracts
             RequestMessage = booking.RequestMessage,
             ResponseMessage = booking.ResponseMessage,
             ProofFileUrl = booking.ProofFileUrl,
-            Review = booking.Review,
+            Review = booking.Review == null ? null : BookingReviewResponse.From(booking.Review),
             InvoiceAmount = booking.InvoiceAmount,
             PaymentTransactionId = booking.PaymentTransactionId,
             CreatedAt = booking.CreatedAt,

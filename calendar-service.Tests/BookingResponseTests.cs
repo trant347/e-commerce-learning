@@ -69,9 +69,10 @@ namespace calendar_service.Tests
             {
                 var responseProperty = typeof(BookingResponse).GetProperty(entityProperty.Name);
                 Assert.NotNull(responseProperty);
-                Assert.Equal(
-                    entityProperty.GetValue(booking),
-                    responseProperty!.GetValue(response));
+                var expected = entityProperty.GetValue(booking);
+                if (expected is BookingReview review)
+                    expected = new BookingReviewResponse(review.Id, review.Rating, review.Comment, review.CreatedAt);
+                Assert.Equal(expected, responseProperty!.GetValue(response));
             }
         }
 
