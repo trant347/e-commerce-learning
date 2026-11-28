@@ -68,6 +68,21 @@ beforeEach(() => {
     (ReviewService.submit as jest.Mock).mockResolvedValue(savedReview);
 });
 
+test('the footer contains one styled Submit action and the header closes without submitting', () => {
+    const { onClose } = show();
+    const submitButton = screen.getByRole('button', { name: 'Submit review' });
+    expect(submitButton).toHaveTextContent(/^Submit$/);
+    expect(submitButton).toHaveAttribute('type', 'submit');
+    expect(submitButton.closest('form')).toBeNull();
+    expect(document.getElementById(submitButton.getAttribute('form'))).toContainElement(screen.getByRole('textbox'));
+    expect(screen.getAllByRole('button')).toHaveLength(2);
+    const closeButton = screen.getByRole('button', { name: 'Close dialog' });
+    expect(closeButton.parentElement).toContainElement(screen.getByRole('heading', { name: 'Booking details' }));
+    fireEvent.click(closeButton);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(ReviewService.submit).not.toHaveBeenCalled();
+});
+
 test.each([1, 5])('%i stars requires a non-blank comment', rating => {
     show();
     choose(rating);
@@ -275,7 +290,7 @@ test('proof and closing remain independent of skipped or failed reviews', async 
     submit();
     await screen.findByRole('alert');
     fireEvent.click(screen.getByRole('link', { name: /View proof of job/ }));
-    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Close dialog' }));
     expect(openAuthenticatedFile).toHaveBeenCalledTimes(2);
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(onUpdated).not.toHaveBeenCalled();
@@ -284,7 +299,7 @@ test('proof and closing remain independent of skipped or failed reviews', async 
 
 test('closing without a review leaves proof and completion untouched', () => {
     const { onClose, onUpdated } = show();
-    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Close dialog' }));
     expect(onClose).toHaveBeenCalled();
     expect(onUpdated).not.toHaveBeenCalled();
     expect(ReviewService.submit).not.toHaveBeenCalled();

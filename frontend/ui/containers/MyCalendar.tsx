@@ -181,7 +181,12 @@ export function BookingDetailsModal({
     return (
         <Overlay onClick={onClose}>
             <Box onClick={(e) => e.stopPropagation()}>
-                <Title>Booking details</Title>
+                <Header>
+                    <Title>Booking details</Title>
+                    <CloseButton type="button" aria-label="Close dialog" onClick={onClose}>
+                        <i className="close icon" aria-hidden="true" />
+                    </CloseButton>
+                </Header>
 
                 <Field>
                     <Label>{viewer === 'requester' ? 'Task master' : 'Requested by'}</Label>
@@ -273,24 +278,34 @@ export function BookingDetailsModal({
                         setCurrent(updated);
                         onUpdated(updated);
                     }}
+                    renderActions={submission => (
+                        <Actions>
+                            {startError && <span style={{ color: '#db2828' }}>{startError}</span>}
+                            {viewer === 'taskMaster'
+                                && current.status === 'ACCEPTED'
+                                && current.escrowStatus === 'FUNDED' && (
+                                <SecondaryButton onClick={startWork} disabled={starting}>
+                                    {starting ? 'Starting...' : 'Start Work'}
+                                </SecondaryButton>
+                            )}
+                            {viewer === 'taskMaster' && current.status === 'IN_PROGRESS' && (
+                                <SecondaryButton onClick={() => navigate(`/booking/${current.id}/submit-proof`)}>
+                                    <i className="file alternate icon" /> Submit Proof &amp; Request Release
+                                </SecondaryButton>
+                            )}
+                            {submission && (
+                                <PrimaryButton
+                                    type="submit"
+                                    form={submission.formId}
+                                    disabled={submission.pending}
+                                    aria-label={submission.pending ? 'Saving review...' : 'Submit review'}
+                                >
+                                    {submission.pending ? 'Saving review...' : 'Submit'}
+                                </PrimaryButton>
+                            )}
+                        </Actions>
+                    )}
                 />
-
-                <Actions>
-                    {startError && <span style={{ color: '#db2828' }}>{startError}</span>}
-                    {viewer === 'taskMaster'
-                        && current.status === 'ACCEPTED'
-                        && current.escrowStatus === 'FUNDED' && (
-                        <SecondaryButton onClick={startWork} disabled={starting}>
-                            {starting ? 'Starting...' : 'Start Work'}
-                        </SecondaryButton>
-                    )}
-                    {viewer === 'taskMaster' && current.status === 'IN_PROGRESS' && (
-                        <SecondaryButton onClick={() => navigate(`/booking/${current.id}/submit-proof`)}>
-                            <i className="file alternate icon" /> Submit Proof &amp; Request Release
-                        </SecondaryButton>
-                    )}
-                    <PrimaryButton onClick={onClose}>Close</PrimaryButton>
-                </Actions>
             </Box>
         </Overlay>
     );
@@ -317,8 +332,39 @@ const Box = styled.div`
     box-shadow: 0 4px 20px rgba(0, 0, 0, 0.25);
 `;
 
+const Header = styled.div`
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1em;
+    margin-bottom: 1em;
+`;
+
+const CloseButton = styled.button`
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: 32px;
+    flex-shrink: 0;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    color: #605e5c;
+    cursor: pointer;
+
+    & > i.icon {
+        margin: 0;
+    }
+
+    &:hover {
+        background: #f3f2f1;
+        color: #252423;
+    }
+`;
+
 const Title = styled.h3`
-    margin: 0 0 1em;
+    margin: 0;
     font-size: 1.25em;
     color: #333;
 `;
@@ -377,6 +423,11 @@ const PrimaryButton = styled.button`
 
     &:hover {
         background-color: #025aa5;
+    }
+
+    &:disabled {
+        opacity: 0.6;
+        cursor: not-allowed;
     }
 `;
 
