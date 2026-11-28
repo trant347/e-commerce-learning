@@ -9,6 +9,33 @@ A TaskMaster marketplace that uses micro-services architecture. Users can browse
 2. To start everything up, in the root folder, run `docker-compose up`
 3. Go to `localhost:3000` to view the website
 
+## Using the app: review a TaskMaster
+
+After a job is finished, its original requester can optionally leave one review.
+
+1. Sign in with the account that requested the booking.
+2. Open **Notifications** and select the booking-completed notification to open
+   **Booking details**. The booking must be `COMPLETED` and have uploaded proof
+   of work. If escrow release is still processing (`IMPLEMENTED`), reopen the
+   details after completion.
+3. Use **View proof of job** to open the proof whenever needed. Opening proof is
+   independent of leaving a review.
+4. In **Review this TaskMaster (optional)**, select a rating from 1 to 5 stars.
+   A written comment is required for **1 or 5 stars** and optional for **2-4
+   stars**. Comments may contain up to 2,000 characters after trimming whitespace.
+5. Click **Submit** at the bottom of the dialog. Your saved review is shown
+   read-only and remains visible when you reopen the booking. Reviews cannot be
+   edited or deleted in this version. If submission fails, your input is kept so
+   you can retry.
+6. Visit the TaskMaster's profile to see **Customer reviews**, the average rating
+   and review count, and newest-first reviews labeled **Verified requester**.
+   Profiles without reviews show **No reviews yet**.
+
+To skip reviewing, close the dialog using the **X** at the top right. Reviewing
+is never required for payment, completion, or proof access. Only the original
+requester can submit; the TaskMaster can see the saved review but cannot review
+the booking on the requester's behalf.
+
 ## Services
 - **product-service**: TaskMaster profiles and search
 - **calendar-service**: Booking management
