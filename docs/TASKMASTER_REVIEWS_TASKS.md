@@ -1,6 +1,6 @@
 # TaskMaster Review Implementation Tasks
 
-Status: **Tasks 1-4 complete; task 5 not started.**
+Status: **Tasks 1-5 complete and verified.**
 
 Source of truth: [TaskMaster Booking Reviews Specification](TASKMASTER_REVIEWS_SPEC.md).
 Checked items are implemented and verified; unchecked items describe future work.
@@ -94,7 +94,7 @@ Verified with 36 passing focused Jest tests across `BookingDetailsModal.test.tsx
 including TypeScript checking. Existing Semantic UI/React `findDOMNode` build
 warnings remain. The form preserves failed submissions, refreshes authorized
 booking data on conflicts, and ignores responses after unmount or booking/identity
-changes. Task 5's real-stack browser verification remains outstanding.
+changes. Task 5 records the completed real-stack browser verification.
 
 ## 4. Public profile reviews and summary
 
@@ -123,39 +123,86 @@ and ignores stale responses. The reusable list preserves server ordering and
 renders comments as plain text. The summary uses the API's all-review count and
 average, never the legacy product rating or a page-local average. Profile loading
 also ignores stale responses so identity and booking links stay aligned with
-reviews. Existing build warnings remain; task 5's real-stack verification is
-still outstanding.
+reviews. Existing build warnings remain; task 5 records the completed real-stack
+verification.
 
 ## 5. End-to-end verification and rollout
 
 Depends on tasks 3 and 4.
 
-- [ ] Extend the existing Playwright suite with a unique requester and TaskMaster,
+- [x] Extend the existing Playwright suite with a unique requester and TaskMaster,
   using shared storage-state helpers and the real Compose stack.
-- [ ] Exercise the booking through proof and asynchronous completion; poll for
+- [x] Exercise the booking through proof and asynchronous completion; poll for
   completion instead of sleeping. Verify review availability only afterward.
-- [ ] Reject a blank 1-star review, save a commented extreme rating, reload, and
+- [x] Reject a blank 1-star review, save a commented extreme rating, reload, and
   verify the same review appears on the correct TaskMaster profile once.
-- [ ] Cover a separate 2-4-star review with no comment and a separate booking
+- [x] Cover a separate 2-4-star review with no comment and a separate booking
   closed without reviewing. Verify completion/proof access remain intact.
-- [ ] Verify a non-requester cannot submit directly and repeated submission cannot
+- [x] Verify a non-requester cannot submit directly and repeated submission cannot
   create a second review or alter the saved one.
-- [ ] Run affected calendar tests from `calendar-service.Tests`:
+- [x] Run affected calendar tests from `calendar-service.Tests`:
   `dotnet test --nologo --verbosity normal`.
-- [ ] Run affected React/Jest files from `frontend\ui`:
+- [x] Run affected React/Jest files from `frontend\ui`:
   `npm test -- <affected-test-files> --ci --colors=false`.
-- [ ] Run the existing frontend TypeScript check if configured; otherwise use the
+- [x] Run the existing frontend TypeScript check if configured; otherwise use the
   existing build's type-checking behavior rather than adding new tooling.
-- [ ] Build calendar-service:
+- [x] Build calendar-service:
   `dotnet build calendar-service\calendar-service.csproj` from the repository root.
-- [ ] Build the frontend with `npm run build` from `frontend`.
-- [ ] Run the affected Playwright spec from `e2e` using
-  `npx playwright test tests\<review-spec>.spec.ts` against the real stack.
-- [ ] Run configured linters only if present; there is currently no
+- [x] Build the frontend with `npm run build` from `frontend`.
+- [x] Run the affected Playwright spec from `e2e` using
+  `npx playwright test taskmaster-reviews.spec.ts` against the real stack.
+- [x] Run configured linters only if present; there is currently no
   repository-configured lint command.
-- [ ] Verify additive rollout against an existing unreviewed booking and document
+- [x] Verify additive rollout against an existing unreviewed booking and document
   any operational index/deployment steps discovered during implementation.
-- [ ] Update both documents' status only after their acceptance criteria pass.
+- [x] Update both documents' status only after their acceptance criteria pass.
 
 **Done when:** the spec's acceptance criteria hold end-to-end, old bookings still
 work, and review failures have no financial or proof-viewing side effects.
+
+Verified against the running Docker Compose stack with four passing Chromium
+scenarios in `e2e\tests\taskmaster-reviews.spec.ts`. They create unique actors and
+profiles using canonical catalog categories, reuse `writeStorageState`, fund real
+escrow, upload a real proof file through the UI, and poll asynchronous completion.
+They cover a commented 1-star review, a comment-free 3-star review, a completed
+booking closed without reviewing, and public paging/privacy. Network-failure
+probes affect only review requests; financial and proof operations remain real.
+Review submission failures, normalized retries, conflicts, and unauthorized
+requests leave the completed booking fields and both parties' wallet balances
+unchanged. Authenticated proof opening works before/after review failures,
+after saved-review reloads, and when reviewing is skipped. Profile review
+failures retain booking controls and recover through retry.
+
+The calendar suite passed all 241 tests, including all seven real MongoDB
+integration tests, against a disposable MongoDB 6 container on a dynamic
+localhost port. `CALENDAR_REVIEW_TEST_MONGO` was set only for that test process;
+the test databases and container were removed afterward. The integration tests
+insert existing-style booking documents without `Review`, verify that they
+remain eligible/readable, and confirm the winning review write changes no other
+persisted fields. Payment-result replay/reapplication and the actual partial
+index are also exercised.
+
+All 55 affected React/Jest tests passed across `BookingDetailsModal.test.tsx`,
+`MyCalendar.test.tsx`, `Product.test.tsx`, `ProductPage.test.tsx`,
+`TaskMasterReviews.test.tsx`, and `reviewServices.test.ts`. Calendar-service and
+frontend builds passed; webpack includes TypeScript checking. The existing E2E
+TypeScript configuration also passed `npx tsc --noEmit`. Existing NuGet,
+nullable/obsolete API, Browserslist, and Semantic UI warnings remain; no
+repository-configured linter exists.
+
+Operational notes:
+
+- Deploy calendar-service before the frontend; roll back the frontend first.
+  Keep existing booking and review documents. No reset, backfill, Kafka change,
+  payment migration, or product-rating rewrite is needed.
+- The idempotent `taskmaster_reviews_newest` index is created when the review
+  service is first resolved; allow the BookingsDB service account to create
+  indexes and confirm the index exists after exercising a review route.
+- Build the frontend bundle before packaging its image. On Windows, ensure
+  `frontend\ui\node_modules\.bin` precedes any global webpack installation on
+  `PATH` when running the root frontend build.
+- Playwright file selectors are regular expressions: use the filename-only
+  selector above on Windows, rather than a backslash-separated path.
+- The E2E fixture removes its unique storage-state files and deletes its test
+  users through the existing admin API. No shared stack services or existing
+  users/databases were reset for verification.

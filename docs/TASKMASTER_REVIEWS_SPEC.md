@@ -1,8 +1,7 @@
 # TaskMaster Booking Reviews Specification
 
-Status: **Partially implemented - model, atomic persistence, review HTTP API, and
-optional booking review form, and profile reviews (tasks 1-4) complete; end-to-end
-rollout verification remains.**
+Status: **Implemented and verified - all five tasks complete, including
+real-stack end-to-end verification and additive rollout checks.**
 
 Implementation checklist: [TaskMaster Review Tasks](TASKMASTER_REVIEWS_TASKS.md).
 
@@ -286,3 +285,14 @@ labeled customer-review summary; unifying them requires a separate proposal.
 8. Public responses expose no booking, proof, payment, or requester identity data.
 9. Review-service failures do not block profile viewing, booking, proof access,
    or financial completion.
+
+Verification: all 241 calendar tests (including seven real MongoDB tests), 55
+affected React/Jest tests, and four real-stack Chromium review scenarios pass.
+Calendar/frontend builds and the existing E2E TypeScript check also pass.
+`e2e\tests\taskmaster-reviews.spec.ts` covers real asynchronous escrow completion,
+proof upload/opening, optional/extreme reviews, reloads, safe retries/conflicts,
+unauthorized callers, skipped reviews, profile summaries/paging/privacy, and
+isolated review-network failures. The MongoDB tests verify compatibility with
+pre-existing documents missing `Review`, actual conditional-write concurrency,
+the read index, and payment-result preservation. Deployment details and existing
+build warnings are recorded in task 5 of the implementation checklist.
