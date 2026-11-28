@@ -1,6 +1,6 @@
 # TaskMaster Review Implementation Tasks
 
-Status: **Tasks 1-2 complete; tasks 3-5 not started.**
+Status: **Tasks 1-3 complete; tasks 4-5 not started.**
 
 Source of truth: [TaskMaster Booking Reviews Specification](TASKMASTER_REVIEWS_SPEC.md).
 Checked items are implemented and verified; unchecked items describe future work.
@@ -74,20 +74,27 @@ paging parameters, and upstream statuses. No BFF changes were needed.
 
 Depends on task 2.
 
-- [ ] Add typed review contracts and API calls under `frontend\ui\api`, reusing the
+- [x] Add typed review contracts and API calls under `frontend\ui\api`, reusing the
   bearer-token convention. Extend the frontend booking type with nullable review.
-- [ ] Integrate the form into the shared `BookingDetailsModal`, checking the actual
+- [x] Integrate the form into the shared `BookingDetailsModal`, checking the actual
   requester identity as well as status/proof/review eligibility.
-- [ ] Implement accessible stars, conditional required comment, length validation,
+- [x] Implement accessible stars, conditional required comment, length validation,
   pending state, inline errors, and input preservation.
-- [ ] Display the saved review read-only and update parent/local booking state.
+- [x] Display the saved review read-only and update parent/local booking state.
   Refresh safely on duplicate conflicts and preserve existing proof opening.
-- [ ] Add Jest tests for 1/5 required comments, 2-4 optional comments, switching
+- [x] Add Jest tests for 1/5 required comments, 2-4 optional comments, switching
   ratings, invalid length, ineligible/unauthorized viewers, saved-review reload,
   failed submission/retry, and proof access without a review.
 
 **Done when:** a requester can review or simply close the completed booking
 details; neither choice changes payment or proof access.
+
+Verified with 36 passing focused Jest tests across `BookingDetailsModal.test.tsx`,
+`MyCalendar.test.tsx`, and `reviewServices.test.ts`, and the frontend webpack build
+including TypeScript checking. Existing Semantic UI/React `findDOMNode` build
+warnings remain. The form preserves failed submissions, refreshes authorized
+booking data on conflicts, and ignores responses after unmount or booking/identity
+changes. Task 5's real-stack browser verification remains outstanding.
 
 ## 4. Public profile reviews and summary
 

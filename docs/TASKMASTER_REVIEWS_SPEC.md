@@ -1,7 +1,8 @@
 # TaskMaster Booking Reviews Specification
 
-Status: **Partially implemented - model, atomic persistence, and review HTTP API
-(tasks 1-2) complete; frontend and rollout verification remain.**
+Status: **Partially implemented - model, atomic persistence, review HTTP API, and
+optional booking review form (tasks 1-3) complete; profile UI and rollout
+verification remain.**
 
 Implementation checklist: [TaskMaster Review Tasks](TASKMASTER_REVIEWS_TASKS.md).
 
@@ -20,8 +21,9 @@ Confirmed rules:
 - Reviewing is optional and never gates payment, escrow release, or completion.
 - No review editing/deletion, TaskMaster replies, or moderation UI in this version.
 
-Persistence, service validation, and the review HTTP API below are implemented;
-the frontend describes planned behavior. "Public" means visible to anyone who
+Persistence, service validation, the review HTTP API, and the requester booking
+details form below are implemented; the profile UI describes planned behavior.
+"Public" means visible to anyone who
 can view the existing TaskMaster profile; this feature does not introduce
 anonymous access to authenticated pages.
 

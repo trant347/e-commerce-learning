@@ -6,6 +6,7 @@ import UserContext from '../context/userContext';
 import { Calendar, Event } from '../components/calendar/calendar';
 import { Booking, BookingService, openAuthenticatedFile } from '../api/bookingServices';
 import { TaskMasterServices } from '../api/taskMasterServices';
+import BookingReviewSection from '../components/booking-review/BookingReviewSection';
 
 const BOOKING_EVENT_STYLES: Record<string, React.CSSProperties> = {
     WAITING_FOR_FUNDING: {
@@ -158,9 +159,12 @@ export function BookingDetailsModal({
     viewer?: 'taskMaster' | 'requester';
 }) {
     const navigate = useNavigate();
+    const { username } = React.useContext(UserContext);
     const [current, setCurrent] = React.useState(booking);
     const [starting, setStarting] = React.useState(false);
     const [startError, setStartError] = React.useState<string | null>(null);
+
+    React.useEffect(() => { setCurrent(booking); }, [booking]);
 
     const startWork = () => {
         setStarting(true);
@@ -239,13 +243,13 @@ export function BookingDetailsModal({
                         <Label>Invoice</Label>
                         <Value>
                             {booking.invoiceAmount != null && <>Amount: <strong>${booking.invoiceAmount.toFixed(2)}</strong></>}
-                            {booking.proofFileUrl && (
+                            {current.proofFileUrl && (
                                 <div style={{ marginTop: '6px' }}>
                                     <a
-                                        href={booking.proofFileUrl}
+                                        href={current.proofFileUrl}
                                         onClick={(e) => {
                                             e.preventDefault();
-                                            openAuthenticatedFile(booking.proofFileUrl!);
+                                            openAuthenticatedFile(current.proofFileUrl!);
                                         }}
                                     >
                                         <i className="paperclip icon" /> View proof of job
@@ -260,6 +264,16 @@ export function BookingDetailsModal({
                         </Value>
                     </Field>
                 )}
+
+                <BookingReviewSection
+                    key={`${current.id}:${username}`}
+                    booking={current}
+                    username={username}
+                    onUpdated={updated => {
+                        setCurrent(updated);
+                        onUpdated(updated);
+                    }}
+                />
 
                 <Actions>
                     {startError && <span style={{ color: '#db2828' }}>{startError}</span>}
@@ -298,6 +312,8 @@ const Box = styled.div`
     padding: 1.8em 2em;
     max-width: 480px;
     width: 90%;
+    max-height: 90vh;
+    overflow-y: auto;
     box-shadow: 0 4px 20px rgba(0, 0, 0, 0.25);
 `;
 

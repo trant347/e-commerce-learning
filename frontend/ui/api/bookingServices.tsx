@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { BookingReview } from './reviewServices';
 
 export type BookingStatus = 'PENDING' | 'ACCEPTED' | 'IN_PROGRESS' | 'DECLINED' | 'CANCELLED' | 'IMPLEMENTED' | 'COMPLETED';
 export type EscrowStatus = 'PENDING' | 'FUNDED' | 'RELEASED' | 'REFUNDED';
@@ -57,6 +58,7 @@ export interface Booking {
     respondedAt?: string;
     implementedAt?: string;
     completedAt?: string;
+    review?: BookingReview | null;
 }
 
 function authHeader() {
