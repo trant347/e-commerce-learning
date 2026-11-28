@@ -1,8 +1,8 @@
 # TaskMaster Booking Reviews Specification
 
 Status: **Partially implemented - model, atomic persistence, review HTTP API, and
-optional booking review form (tasks 1-3) complete; profile UI and rollout
-verification remain.**
+optional booking review form, and profile reviews (tasks 1-4) complete; end-to-end
+rollout verification remains.**
 
 Implementation checklist: [TaskMaster Review Tasks](TASKMASTER_REVIEWS_TASKS.md).
 
@@ -21,8 +21,8 @@ Confirmed rules:
 - Reviewing is optional and never gates payment, escrow release, or completion.
 - No review editing/deletion, TaskMaster replies, or moderation UI in this version.
 
-Persistence, service validation, the review HTTP API, and the requester booking
-details form below are implemented; the profile UI describes planned behavior.
+Persistence, service validation, the review HTTP API, the requester booking
+details form, and the profile review UI below are implemented.
 "Public" means visible to anyone who
 can view the existing TaskMaster profile; this feature does not introduce
 anonymous access to authenticated pages.
@@ -37,8 +37,8 @@ anonymous access to authenticated pages.
 | Requester details | `/booking/:id/details` renders `frontend\ui\containers\BookingDetails.tsx`, which reuses `BookingDetailsModal` from `MyCalendar.tsx`. |
 | Proof viewing | The shared modal shows an authenticated proof link for `IMPLEMENTED` and `COMPLETED` bookings using `openAuthenticatedFile`. |
 | Proof submission | `SubmitProof.tsx` saves proof and requests asynchronous escrow release. Review submission must not join that flow. |
-| Profile | `/product/:id` loads `Product.tsx` and `components\product-page\index.tsx`. |
-| Existing rating | Product-service's `TaskMaster.rating` already appears on profiles/cards and participates in existing search behavior; it is not backed by these booking reviews. |
+| Profile | `/product/:id` loads `Product.tsx` and `components\product-page\index.tsx`; `useTaskMasterReviews` independently loads the summary and paged reviews. |
+| Existing rating | Product-service's `TaskMaster.rating` remains on result cards and in existing search behavior; profiles now show the separate booking-review summary. |
 | BFF | `frontend\routes\calendar.js` proxies `/calendar-service/*` to calendar-service with that prefix removed. |
 
 Existing model comments mention historical invoice/payment behavior. Eligibility

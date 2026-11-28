@@ -1,10 +1,10 @@
-import { useState } from 'react';
 import { Link } from 'react-router-dom';
 
 import './product-page.css';
 import { Button, Label, Icon } from 'semantic-ui-react';
 
 import styled from 'styled-components';
+import TaskMasterReviews, { CustomerReviewSummary, ReviewReadState } from '../reviews/TaskMasterReviews';
 
 export interface ITaskMasterProps {
     id?: string,
@@ -16,7 +16,11 @@ export interface ITaskMasterProps {
     categoryDisplayNames?: Record<string, string>,
     location?: string,
     rating?: number,
-    age?: number
+    age?: number,
+    reviews?: ReviewReadState & {
+        retry: () => void;
+        changePage: (page: number) => void;
+    }
 }
 
 const StyledContactSection = styled.div`       
@@ -25,12 +29,11 @@ const StyledContactSection = styled.div`
     margin-top: 20px;
 `;
 
-const StyledRatingBadge = styled.div`
-    display: flex;
-    align-items: center;
-    gap: 5px;
-    font-size: 1.2em;
-    color: #f5a623;
+const StyledReviewsSection = styled.div`
+    width: 80%;
+    margin: 0 auto;
+    padding: 1.5em 2em 2em;
+    box-sizing: border-box;
 `;
 
 export default function(props: ITaskMasterProps) {
@@ -40,6 +43,7 @@ export default function(props: ITaskMasterProps) {
     }
 
     return (
+        <>
         <div className="product-page">
             <div className="product-image">
                 <img src={getPictureSrc(props.photo)} alt="Task Master Photo"></img>
@@ -48,9 +52,7 @@ export default function(props: ITaskMasterProps) {
             <div className="product-details">
                 <div className="product-name">
                     <h2> {props.name} </h2>
-                    <StyledRatingBadge>
-                        <Icon name="star" /> {props.rating?.toFixed(1)}
-                    </StyledRatingBadge>
+                    <CustomerReviewSummary {...props.reviews} />
                 </div>
 
                 <div style={{ marginBottom: '10px' }}>
@@ -92,6 +94,14 @@ export default function(props: ITaskMasterProps) {
 
             </div>
         </div>
+        <StyledReviewsSection>
+            <TaskMasterReviews
+                {...props.reviews}
+                onRetry={props.reviews?.retry}
+                onPageChange={props.reviews?.changePage}
+            />
+        </StyledReviewsSection>
+        </>
     )
 }
 

@@ -8,7 +8,7 @@
     flex-direction: row;
     width: 80%;
     box-sizing: border-box;
-    height: 60vh;
+    min-height: 60vh;
     margin: auto;
 
     .product-details {

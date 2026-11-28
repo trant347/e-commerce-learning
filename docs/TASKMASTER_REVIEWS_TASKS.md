@@ -1,6 +1,6 @@
 # TaskMaster Review Implementation Tasks
 
-Status: **Tasks 1-3 complete; tasks 4-5 not started.**
+Status: **Tasks 1-4 complete; task 5 not started.**
 
 Source of truth: [TaskMaster Booking Reviews Specification](TASKMASTER_REVIEWS_SPEC.md).
 Checked items are implemented and verified; unchecked items describe future work.
@@ -100,20 +100,31 @@ changes. Task 5's real-stack browser verification remains outstanding.
 
 Depends on task 2. May be implemented independently of task 3.
 
-- [ ] Load profile reviews independently in `Product.tsx` or a dedicated hook.
-- [ ] Add a reusable review list with newest-first paging, stars, plain-text
+- [x] Load profile reviews independently in `Product.tsx` or a dedicated hook.
+- [x] Add a reusable review list with newest-first paging, stars, plain-text
   comments, dates, and the neutral verified-requester label.
-- [ ] Replace the profile's old rating badge with the labeled customer-review
+- [x] Replace the profile's old rating badge with the labeled customer-review
   average/count; use "No reviews yet" when empty.
-- [ ] Handle loading, retryable failures, and TaskMaster ID changes without
+- [x] Handle loading, retryable failures, and TaskMaster ID changes without
   blocking profile content or booking actions.
-- [ ] Leave product rating persistence, result-card ratings, search filters,
+- [x] Leave product rating persistence, result-card ratings, search filters,
   ordering, caches, MCP contracts, and AI matching unchanged.
-- [ ] Add Jest tests for empty/populated/error states, page-independent averages,
+- [x] Add Jest tests for empty/populated/error states, page-independent averages,
   pagination, plain-text comment rendering, and stale-response isolation.
 
 **Done when:** profile visitors see real booking reviews and their summary, not
 historical product ratings presented as customer feedback.
+
+Verified with 21 passing focused Jest tests across `Product.test.tsx`,
+`ProductPage.test.tsx`, `TaskMasterReviews.test.tsx`, and `reviewServices.test.ts`,
+and the frontend webpack build including TypeScript checking. The dedicated
+`useTaskMasterReviews` hook loads independently, resets paging on profile changes,
+and ignores stale responses. The reusable list preserves server ordering and
+renders comments as plain text. The summary uses the API's all-review count and
+average, never the legacy product rating or a page-local average. Profile loading
+also ignores stale responses so identity and booking links stay aligned with
+reviews. Existing build warnings remain; task 5's real-stack verification is
+still outstanding.
 
 ## 5. End-to-end verification and rollout
 

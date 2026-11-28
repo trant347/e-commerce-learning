@@ -4,6 +4,7 @@ import ProductPage from "../components/product-page";
 import {TaskMasterServices} from "../api/taskMasterServices";
 import { useCategoryCatalog } from '../hooks/useCategoryCatalog';
 import { TaskMaster } from '../common/interfaces';
+import { useTaskMasterReviews } from '../hooks/useTaskMasterReviews';
 
 const errorMessageStyle: React.CSSProperties = {
     display: "flex",
@@ -14,26 +15,39 @@ const errorMessageStyle: React.CSSProperties = {
 export default function Product() {
     const { id } = useParams<{ id: string }>();
     const { displayNamesById } = useCategoryCatalog();
-    const [taskMaster, setTaskMaster] = React.useState<TaskMaster | null>(null);
-    const [error, setError] = React.useState<{ message: string } | null>(null);
+    const reviews = useTaskMasterReviews(id);
+    const [profile, setProfile] = React.useState<{
+        id: string;
+        taskMaster?: TaskMaster;
+        error?: string;
+    } | null>(null);
 
     React.useEffect(() => {
         if (!id) return;
+        let active = true;
+        setProfile(null);
         TaskMasterServices.getTaskMasterById(id)
-            .then(tm => setTaskMaster(tm))
+            .then(taskMaster => {
+                if (active) setProfile({ id, taskMaster });
+            })
             .catch(() => {
-                setTaskMaster(null);
-                setError({ message: "You need to log in to view the content" });
+                if (active) setProfile({ id, error: "You need to log in to view the content" });
             });
+        return () => { active = false; };
     }, [id]);
 
-    if (error) {
-        return <div style={errorMessageStyle}>{error.message}</div>;
+    const current = profile?.id === id ? profile : null;
+    if (current?.error) {
+        return <div style={errorMessageStyle}>{current.error}</div>;
     }
 
-    if (!taskMaster) {
+    if (!current?.taskMaster) {
         return <></>;
     }
 
-    return <ProductPage {...taskMaster} categoryDisplayNames={displayNamesById} />;
+    return <ProductPage
+        {...current.taskMaster}
+        categoryDisplayNames={displayNamesById}
+        reviews={reviews}
+    />;
 }
