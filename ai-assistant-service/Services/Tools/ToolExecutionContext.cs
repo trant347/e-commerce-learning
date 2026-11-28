@@ -1,3 +1,5 @@
+using ai_assistant_service.Auth;
+
 namespace ai_assistant_service.Services.Tools;
 
 /// <summary>
@@ -46,6 +48,22 @@ public sealed class ToolExecutionContext
     public string? AgentRunId { get; }
 
     public string? ActionId { get; }
+
+    internal bool IsFromValidatedMarketplaceLogin { get; private init; }
+
+    internal static ToolExecutionContext ForAuthenticatedChat(
+        ICurrentUserAccessor currentUserAccessor,
+        string correlationId)
+    {
+        var currentUser = currentUserAccessor.GetRequiredUser();
+        return new ToolExecutionContext(
+            currentUser.Username,
+            currentUser.Scopes.Prepend(CalendarDelegationPolicy.BookingsReadScope),
+            correlationId)
+        {
+            IsFromValidatedMarketplaceLogin = true
+        };
+    }
 
     private static string? NormalizeOptionalId(string? value) =>
         string.IsNullOrWhiteSpace(value) ? null : value;

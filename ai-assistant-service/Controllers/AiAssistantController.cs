@@ -30,10 +30,8 @@ public sealed class AiAssistantController : ControllerBase
             return BadRequest(new { message = "Message is required." });
         }
 
-        var currentUser = _currentUserAccessor.GetRequiredUser();
-        var executionContext = new ToolExecutionContext(
-            currentUser.Username,
-            currentUser.Scopes.Prepend(CalendarDelegationPolicy.BookingsReadScope),
+        var executionContext = ToolExecutionContext.ForAuthenticatedChat(
+            _currentUserAccessor,
             HttpContext.TraceIdentifier);
         var response = await _assistantService.ChatAsync(request, executionContext, cancellationToken);
         return Ok(response);

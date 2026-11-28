@@ -8,7 +8,8 @@ internal static class CalendarDelegationPolicy
 
     internal static string? GetAuthorizedScope(string toolName, ToolExecutionContext executionContext)
     {
-        return (toolName is "get_booking" or "list_my_bookings")
+        return executionContext.IsFromValidatedMarketplaceLogin
+            && (toolName is "get_booking" or "list_my_bookings")
             && executionContext.AuthorizedScopes.Contains(BookingsReadScope, StringComparer.Ordinal)
             ? BookingsReadScope
             : null;

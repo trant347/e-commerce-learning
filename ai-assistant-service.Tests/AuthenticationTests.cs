@@ -76,6 +76,14 @@ public sealed class AuthenticationTests : IClassFixture<AuthenticationTests.AiAs
     }
 
     [Fact]
+    public void CalendarDelegation_WithActorAndScopeButNoValidatedLogin_DeniesBookingRead()
+    {
+        var context = new ToolExecutionContext("alice", ["calendar:bookings:read"], "trace");
+
+        Assert.Null(CalendarDelegationPolicy.GetAuthorizedScope("get_booking", context));
+    }
+
+    [Fact]
     public async Task Chat_WithoutToken_ReturnsUnauthorized()
     {
         using var client = _factory.CreateClient();

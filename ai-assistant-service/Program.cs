@@ -60,6 +60,7 @@ builder.Services.AddAuthorization(options =>
 {
     options.AddPolicy(CustomAuthorizeAttribute.PolicyName, policy =>
     {
+        policy.AddAuthenticationSchemes(JwtBearerDefaults.AuthenticationScheme);
         policy.RequireAuthenticatedUser();
         policy.Requirements.Add(new AuthorizeUserRequirement());
     });
