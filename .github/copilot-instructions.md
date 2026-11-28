@@ -50,7 +50,7 @@ Playwright intentionally uses one worker because scenarios share cross-actor sta
 - Register `MongoDbGuidSupport` at the top of calendar-service startup before any Mongo serialization. MongoDB.Driver 3.x requires the explicit standard GUID representation used by saga documents.
 - Product MCP tools are registered explicitly through `McpToolsConfig`; `TaskMasterMcpTools` is intentionally not a component. When adding a domain tool, define it in the owning service and let `McpToolDiscoveryService` register it dynamically.
 - Frontend authentication state uses the existing local-storage keys and bearer-token helpers. E2E storage state depends on those exact keys, so coordinate changes with `e2e/helpers.ts`/`global-setup.ts`.
-- Root specification files contain valuable invariants, but some sections are marked proposed, superseded, or historical. Check each document's status and current implementation before treating it as executable behavior; `PAYMENT_SAGA_SPEC.md` documents both historical synchronous flow and the implemented asynchronous flow.
+- Specification files contain valuable invariants, but some sections are marked proposed, superseded, or historical. Check each document's status and current implementation before treating it as executable behavior; `docs/PAYMENT_SAGA_SPEC (Completed).md` documents both historical synchronous flow and the implemented asynchronous flow.
 
 ## Code Quality
 - Review across five axes: correctness, readability, architecture, security, performance

@@ -15,7 +15,7 @@ function authHeader() {
 const BASE = '/payment-service/api/wallet';
 
 /**
- * Client for payment-service's simulated wallet balance (see PAYMENT_SAGA_SPEC.md /
+ * Client for payment-service's simulated wallet balance (see the payment saga spec /
  * WalletSimulationPaymentGateway). Used to show the user's available balance in the header.
  */
 export const WalletServices = {

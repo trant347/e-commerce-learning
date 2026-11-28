@@ -9,7 +9,7 @@ using Xunit;
 namespace payment_service.Tests
 {
     /// <summary>
-    /// Covers the sagaId idempotency contract added for PAYMENT_SAGA_SPEC.md's migration step 2:
+    /// Covers the sagaId idempotency contract added for the payment saga spec's migration step 2:
     /// a retried request carrying the same SagaId must not double-charge.
     /// </summary>
     public class PaymentServiceSagaIdTests

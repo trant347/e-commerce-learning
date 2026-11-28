@@ -263,7 +263,7 @@ Related contracts:
 - [On-demand search and wider Phase 2 discussion](AI_SEARCH_ON_DEMAND_DISCUSSION.md)
 - [Matching/filter/grounding pipeline](TASKMASTER_MATCHING_PIPELINE_SPEC.md)
 - [Category acceptance policy](TASKMASTER_CATEGORY_RESOLUTION_SPEC.md)
-- [Product-owned location normalization](TASKMASTER_LOCATION_NORMALIZATION_PLAN.md)
+- [Product-owned location normalization](<TASKMASTER_LOCATION_NORMALIZATION_PLAN (Completed).md>)
 - [Deployment and existing gates](AI_ASSISTANT_DEPLOYMENT.md)
 
 **Documentation only: no application code, configuration, deployments or tests

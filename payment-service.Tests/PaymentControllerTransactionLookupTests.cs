@@ -10,7 +10,7 @@ namespace payment_service.Tests
 {
     /// <summary>
     /// Covers the <c>GET /api/payment/transaction/{sagaId}</c> endpoint added for
-    /// PAYMENT_SAGA_SPEC.md's migration step 3.
+    /// the payment saga spec's migration step 3.
     /// </summary>
     public class PaymentControllerTransactionLookupTests
     {

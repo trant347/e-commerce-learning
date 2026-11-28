@@ -5,7 +5,7 @@ namespace calendar_service.Services.Contracts
 {
     /// <summary>
     /// Durable saga-state and command-outbox tracking for the booking-payment flow (see
-    /// PAYMENT_SAGA_SPEC.md). A STARTED row and its payment request are persisted atomically
+    /// the payment saga spec). A STARTED row and its payment request are persisted atomically
     /// before dispatch and resolved to COMPLETED/FAILED after a durable payment result.
     /// </summary>
     public interface ISagaStateService
@@ -81,7 +81,7 @@ namespace calendar_service.Services.Contracts
         /// Returns the most recently created saga for a booking, if any — used to check
         /// "is a payment for this booking currently pending/ambiguous?" (i.e. STARTED), both
         /// when displaying a booking (GET /api/booking/{id}) and to reject a new /pay attempt
-        /// while a previous one is still unresolved. See PAYMENT_SAGA_SPEC.md.
+        /// while a previous one is still unresolved. See the payment saga spec.
         /// </summary>
         Task<SagaState?> GetLatestByBookingIdAsync(string bookingId);
 
@@ -100,7 +100,7 @@ namespace calendar_service.Services.Contracts
         /// the caller should skip this saga for the current pass. This is what lets multiple
         /// calendar-service replicas each run an independent reconciliation timer without
         /// duplicating work (or redundant payment-service lookups) for the same saga. Relies on
-        /// all replicas sharing one consistent MongoDB deployment — see PAYMENT_SAGA_SPEC.md.
+        /// all replicas sharing one consistent MongoDB deployment — see the payment saga spec.
         /// </summary>
         Task<SagaState?> TryClaimAsync(Guid sagaId, TimeSpan claimTtl);
     }

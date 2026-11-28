@@ -10,7 +10,7 @@ namespace payment_service.Tests
 {
     /// <summary>
     /// Covers the "magic" test card number that deterministically simulates a declined charge
-    /// (see PaymentService.SimulatedDeclineCardNumber / PAYMENT_SAGA_SPEC.md), added so the
+    /// (see PaymentService.SimulatedDeclineCardNumber and the payment saga spec), added so the
     /// booking-payment saga's decline handling can be exercised via a normal HTTP request
     /// instead of a debugger.
     /// </summary>

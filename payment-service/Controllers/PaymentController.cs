@@ -50,7 +50,7 @@ namespace payment_service.Controllers
         /// <summary>
         /// Lookup used by the caller's saga reconciliation job to check "did this charge
         /// actually happen?" for a sagaId whose SagaState is stuck in STARTED (e.g. after a
-        /// crash between charging and recording the outcome). See PAYMENT_SAGA_SPEC.md.
+        /// crash between charging and recording the outcome). See the payment saga spec.
         /// </summary>
         [HttpGet("transaction/{sagaId:guid}")]
         public async Task<IActionResult> GetTransactionBySagaId(Guid sagaId)

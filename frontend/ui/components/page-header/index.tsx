@@ -74,7 +74,7 @@ export default function(props) {
                 .catch(() => setIsTaskMaster(false));
         }, [username]);
 
-        // Simulated wallet balance (see PAYMENT_SAGA_SPEC.md / WalletSimulationPaymentGateway),
+        // Simulated wallet balance (see the payment saga spec / WalletSimulationPaymentGateway),
         // shown in the account dropdown so the user knows how much they have available to spend.
         // Fetched on every dropdown open (rather than once on mount) so the balance reflects
         // payments made since the header was first rendered, without requiring a page refresh.

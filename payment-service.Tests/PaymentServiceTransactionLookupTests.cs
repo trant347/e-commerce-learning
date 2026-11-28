@@ -9,7 +9,7 @@ using Xunit;
 namespace payment_service.Tests
 {
     /// <summary>
-    /// Covers PAYMENT_SAGA_SPEC.md's migration step 3: a lookup a saga reconciliation job can
+    /// Covers the payment saga spec's migration step 3: a lookup a saga reconciliation job can
     /// use to check "did this charge actually happen?" for a given sagaId.
     /// </summary>
     public class PaymentServiceTransactionLookupTests

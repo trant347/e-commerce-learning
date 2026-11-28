@@ -7,7 +7,7 @@ namespace calendar_service
     /// <summary>
     /// MongoDB.Driver 3.x removed the ability to leave Guid serialization ambiguous (no more
     /// implicit "Unspecified" representation, and the old per-property [BsonGuidRepresentation]
-    /// attribute is deprecated and no longer honored) — see PAYMENT_SAGA_SPEC.md. Without this,
+    /// attribute is deprecated and no longer honored) — see the payment saga spec. Without this,
     /// writing a <see cref="calendar_service.Model.SagaState"/> (whose SagaId is a Guid) throws
     /// <c>BsonSerializationException: GuidSerializer cannot serialize a Guid when
     /// GuidRepresentation is Unspecified</c>. Registering a single global Guid serializer at

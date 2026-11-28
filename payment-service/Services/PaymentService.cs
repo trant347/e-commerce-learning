@@ -31,7 +31,7 @@ namespace payment_service.Services
 
             // Idempotency: if the caller (e.g. calendar-service's saga, or its reconciliation
             // job retrying after a crash) already sent this SagaId, return the original
-            // transaction instead of charging again. See PAYMENT_SAGA_SPEC.md, "Idempotency key".
+            // transaction instead of charging again. See "Idempotency key" in the payment saga spec.
             if (request.SagaId.HasValue)
             {
                 var existing = await _dbContext.Transactions

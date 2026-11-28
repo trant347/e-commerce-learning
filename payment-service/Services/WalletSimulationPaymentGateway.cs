@@ -22,7 +22,7 @@ namespace payment_service.Services
         /// payment gateways' sandbox test cards) that deterministically simulates a declined
         /// charge regardless of wallet balance, so decline handling can still be exercised via a
         /// normal HTTP request without first having to drain a wallet. Not a secret — documented
-        /// here and in PAYMENT_SAGA_SPEC.md.
+        /// here and in the payment saga spec.
         /// </summary>
         public const string SimulatedDeclineCardNumber = "4000000000000002";
 

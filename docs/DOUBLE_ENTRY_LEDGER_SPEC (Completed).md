@@ -1,6 +1,7 @@
 # Immutable Double-Entry Wallet Journal - Refactor Specification
 
-> Status: **Proposed.**
+> Status: **Implemented.** This document retains the original design and rollout plan;
+> see [Ledger Operations](../payment-service/LEDGER_OPERATIONS.md) for deployment guidance.
 >
 > Scope: `payment-service`, its PostgreSQL schema, and payment-service tests. Existing
 > calendar-service saga contracts and frontend payment behavior remain compatible.

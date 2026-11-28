@@ -1,7 +1,7 @@
 # Booking Payment & Invoice Workflow - Superseded Specification
 
 > Status: **Superseded.** This document describes the former synchronous invoice-payment flow.
-> New booking payments use the asynchronous escrow workflow in `PAYMENT_SAGA_SPEC.md`.
+> New booking payments use the [asynchronous escrow workflow](<PAYMENT_SAGA_SPEC (Completed).md>).
 
 ## Overview
 

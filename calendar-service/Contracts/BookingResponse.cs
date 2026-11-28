@@ -45,7 +45,7 @@ namespace calendar_service.Contracts
         /// <summary>
         /// True while this booking's most recent payment saga is still STARTED, i.e. the server
         /// has not established whether a prior charge succeeded. The frontend uses it to block a
-        /// duplicate /pay attempt across reloads. See PAYMENT_SAGA_SPEC.md.
+        /// duplicate /pay attempt across reloads. See the payment saga spec.
         /// </summary>
         public bool PaymentPending { get; set; }
 

@@ -23,7 +23,7 @@ public class PaymentRequest
         public string? PayeeUserId { get; set; }
 
         /// <summary>
-        /// Idempotency key supplied by the caller's saga (see PAYMENT_SAGA_SPEC.md). When set,
+        /// Idempotency key supplied by the caller's saga (see the payment saga spec). When set,
         /// a retried request with the same SagaId returns the original transaction instead of
         /// charging again.
         /// </summary>

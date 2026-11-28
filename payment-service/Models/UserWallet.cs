@@ -7,7 +7,7 @@ namespace payment_service.Models
     /// A simulated per-user balance used to make payment declines realistic (insufficient
     /// funds) instead of relying solely on a scripted "magic" test card number. Created with
     /// a starting balance when authorization-service publishes USER_REGISTERED (see
-    /// PAYMENT_SAGA_SPEC.md and UserRegisteredConsumerWorker).
+    /// the payment saga spec and UserRegisteredConsumerWorker).
     /// </summary>
     public class UserWallet
     {

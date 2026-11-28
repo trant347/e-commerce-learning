@@ -7,7 +7,7 @@ namespace calendar_service.SagaReconciliation
 {
     /// <summary>
     /// Recovers booking-payment sagas left in STARTED after a crash or slow response — see
-    /// PAYMENT_SAGA_SPEC.md, "Reconciliation job". Runs an initial pass shortly after startup,
+    /// "Reconciliation job" in the payment saga spec. Runs an initial pass shortly after startup,
     /// then periodically (open question #3: resolved as "both", since a periodic sweep catches
     /// sagas stuck without a restart, not just ones left over from the last crash).
     /// </summary>
@@ -27,7 +27,7 @@ namespace calendar_service.SagaReconciliation
             _logger = logger;
             _serviceProvider = serviceProvider;
 
-            // 30s default per PAYMENT_SAGA_SPEC.md's open question #2 — payment-service has no
+            // 30s default per the payment saga spec's open question #2 — payment-service has no
             // external dependency of its own today, so a STARTED row older than that is either
             // mid-flight (rare) or genuinely stuck.
             _stuckThreshold = TimeSpan.FromSeconds(configuration.GetValue("SagaReconciliation:StuckThresholdSeconds", 30));

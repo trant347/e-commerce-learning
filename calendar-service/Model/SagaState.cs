@@ -7,7 +7,7 @@ namespace calendar_service.Model
     /// Durable record of a booking-payment saga attempt. Written BEFORE calendar-service calls
     /// out to payment-service, so a crash mid-flight (after payment-service approves a charge
     /// but before the booking is marked COMPLETED) leaves a recoverable trail instead of a
-    /// silent inconsistency. See PAYMENT_SAGA_SPEC.md, "Recommended design".
+    /// silent inconsistency. See "Recommended design" in the payment saga spec.
     /// </summary>
     public class SagaState
     {
@@ -70,7 +70,7 @@ namespace calendar_service.Model
         /// timer don't duplicate work (or redundantly hit payment-service) for the same stuck
         /// saga. A claim older than the worker's claim TTL is treated as stale/abandoned (e.g.
         /// the claiming replica crashed) and can be re-claimed. See
-        /// <see cref="ISagaStateService.TryClaimAsync"/> and PAYMENT_SAGA_SPEC.md.
+        /// <see cref="ISagaStateService.TryClaimAsync"/> and the payment saga spec.
         /// </summary>
         public DateTime? ReconciliationClaimedAt { get; set; }
 

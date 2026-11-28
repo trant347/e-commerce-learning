@@ -11,7 +11,7 @@ namespace calendar_service.Tests
     /// <summary>
     /// Unit tests for <see cref="MongoDBService.DescribeTopology"/> — the pure helper backing the
     /// startup sanity-check log added alongside the reconciliation job's claim-based lock (see
-    /// PAYMENT_SAGA_SPEC.md). Constructing a real <see cref="MongoClient"/> doesn't open a
+    /// the payment saga spec). Constructing a real <see cref="MongoClient"/> doesn't open a
     /// network connection (the driver connects lazily), so these tests can verify the topology
     /// summary without a live Mongo instance.
     /// </summary>

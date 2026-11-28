@@ -45,7 +45,7 @@ namespace payment_service.Models
         /// <summary>
         /// Idempotency key from the caller's saga, if supplied. Unique when present so a
         /// retried request with the same SagaId can be detected and deduped instead of
-        /// double-charging (see PAYMENT_SAGA_SPEC.md, migration step 2).
+        /// double-charging (see the payment saga spec, migration step 2).
         /// </summary>
         public Guid? SagaId { get; set; }
 

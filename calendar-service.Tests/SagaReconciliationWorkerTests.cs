@@ -12,7 +12,7 @@ namespace calendar_service.Tests
 {
     /// <summary>
     /// Unit tests for <see cref="SagaReconciliationWorker.RunOnceAsync"/> — the reconciliation
-    /// pass added for PAYMENT_SAGA_SPEC.md's migration step 5. Dependencies are resolved through
+    /// pass added for the payment saga spec's migration step 5. Dependencies are resolved through
     /// a real <see cref="IServiceProvider"/> (mirroring how the worker creates its own DI scope
     /// per pass) but backed by mocked services, so no real Mongo/HTTP calls are made.
     /// </summary>

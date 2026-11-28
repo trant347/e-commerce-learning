@@ -2,7 +2,7 @@
 
 Status: **Tasks 1-5 complete and verified.**
 
-Source of truth: [TaskMaster Booking Reviews Specification](TASKMASTER_REVIEWS_SPEC.md).
+Source of truth: [TaskMaster Booking Reviews Specification](<TASKMASTER_REVIEWS_SPEC (Completed).md>).
 Checked items are implemented and verified; unchecked items describe future work.
 
 Implement in small working increments with focused tests. Keep formatting-only
