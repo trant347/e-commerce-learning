@@ -33,7 +33,7 @@ public sealed class AiAssistantController : ControllerBase
         var currentUser = _currentUserAccessor.GetRequiredUser();
         var executionContext = new ToolExecutionContext(
             currentUser.Username,
-            currentUser.Scopes,
+            currentUser.Scopes.Prepend(CalendarDelegationPolicy.BookingsReadScope),
             HttpContext.TraceIdentifier);
         var response = await _assistantService.ChatAsync(request, executionContext, cancellationToken);
         return Ok(response);

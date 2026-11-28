@@ -50,6 +50,32 @@ public sealed class AuthenticationTests : IClassFixture<AuthenticationTests.AiAs
     }
 
     [Fact]
+    public async Task Chat_WithMarketplaceTokenWithoutScopes_AllowsOnlyDelegatedBookingReads()
+    {
+        _factory.Assistant.Reset();
+        using var client = _factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(
+            "Bearer", CreateToken("alice", ["ROLE_USER"]));
+
+        var response = await client.PostAsJsonAsync("/api/ai-assistant/chat", new { message = "hello" });
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var context = Assert.IsType<ToolExecutionContext>(_factory.Assistant.ExecutionContext);
+        Assert.Equal("alice", context.Actor);
+        Assert.Equal("calendar:bookings:read", CalendarDelegationPolicy.GetAuthorizedScope("get_booking", context));
+        Assert.Equal("calendar:bookings:read", CalendarDelegationPolicy.GetAuthorizedScope("list_my_bookings", context));
+        Assert.Null(CalendarDelegationPolicy.GetAuthorizedScope("send_offer", context));
+    }
+
+    [Fact]
+    public void CalendarDelegation_WithoutBookingReadGrant_DeniesBookingRead()
+    {
+        var context = new ToolExecutionContext("alice", [], "trace");
+
+        Assert.Null(CalendarDelegationPolicy.GetAuthorizedScope("get_booking", context));
+    }
+
+    [Fact]
     public async Task Chat_WithoutToken_ReturnsUnauthorized()
     {
         using var client = _factory.CreateClient();
