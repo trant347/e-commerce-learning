@@ -75,30 +75,41 @@
 
 **Scope**
 
-- Give every tool execution two separate inputs: the business arguments proposed
-  by the model (for example, rate, time slot, or duration) and an immutable
-  `ToolExecutionContext` created by trusted application code. Pass that context
-  through `IToolDefinition`, `ToolRegistry`, and `McpRemoteTool`. It contains the
-  authenticated actor, authorized scopes, correlation IDs, and, when applicable,
-  the persisted agent run and action IDs. These trusted values must never come
-  from, or be overridable by, model-provided arguments.
-- Keep the singleton registry as a metadata catalog if useful, but never capture
-  scoped `ICurrentUserAccessor`, tokens, or mutable user headers in shared tools.
-- Record and prove execution-scoped clients or an SDK-supported isolated per-call
-  transport. Do not mutate shared `HttpClient.DefaultRequestHeaders`; use
-  execution-scoped clients if per-call credential/session isolation is unproven.
-- Define short-lived delegation tokens with actor, issuer, calendar audience,
-  explicit token type, scopes, expiration, and applicable run/action IDs.
-- Use a signing key distinct from the shared marketplace user-token key. A type
-  or `kid` field alone does not isolate trust in existing validators.
-- Attach credentials and trusted execution metadata outside LLM-visible schemas
-  and arguments; reject model attempts to supply or override that metadata.
-- Record whether calendar extends its bespoke middleware/manual enforcement or
-  introduces a dedicated ASP.NET scheme/policy. Validate delegation separately
-  without breaking existing audience-less user tokens on existing user routes.
-- Add secret/configuration handling and client cancellation/disposal. Define
-  background execution without `HttpContext` against a stub; AH-15/AH-17 wire
-  persisted authorization and actions into that contract.
+**Why this is needed:** Chat already knows who signed in, but the current
+`GetBookingsTool` calls calendar's REST API without a credential. Calendar
+correctly returns `401`. This task proves how the assistant will carry the user's
+identity on the new MCP path. It does not fix `FetchBookingContextAsync`: AH-03
+adds the real calendar MCP endpoint, and AH-04 replaces the legacy booking tool.
+
+1. **Keep identity separate from what the model asks for.** Pass two inputs
+   through `IToolDefinition`, `ToolRegistry`, and `McpRemoteTool`: model-proposed
+   business arguments (such as a time slot or duration) and an immutable
+   `ToolExecutionContext` created by trusted application code. The context holds
+   the authenticated actor, authorized scopes, correlation IDs, and persisted
+   run/action IDs when applicable. Reject attempts to set or override trusted
+   values through model arguments.
+2. **Give calendar proof of who the assistant is acting for.** Issue a
+   short-lived delegation token with the actor, issuer, calendar audience,
+   explicit token type, scopes, expiration, and applicable run/action IDs. Use a
+   separate signing key from the marketplace user-token key; a token type or
+   `kid` alone does not separate trust. Configure the key as a secret. Send the
+   credential and trusted metadata through the MCP transport, never through
+   model-visible schemas or arguments.
+3. **Isolate concurrent calls.** Document and test either an execution-scoped
+   client or an SDK-supported per-call transport that isolates credentials and
+   sessions. If per-call isolation is unproven, use execution-scoped clients.
+   Never mutate shared `HttpClient.DefaultRequestHeaders` or store tokens,
+   mutable user headers, or a scoped `ICurrentUserAccessor` in shared tools.
+   The singleton registry can still hold tool metadata. Handle cancellation and
+   dispose of execution-scoped resources.
+4. **Validate delegated calls separately in calendar.** Record whether to
+   extend the existing middleware/manual checks or add a dedicated ASP.NET
+   authentication scheme and policy. Keep existing user routes compatible with
+   marketplace tokens that have no audience claim.
+5. **Prove the handoff against a stub.** Show that an authenticated read-only
+   call reaches the stub as the right user, concurrent callers remain isolated,
+   and execution can work without a request `HttpContext`. AH-15 and AH-17
+   will later supply persisted authorization and actions for background runs.
 
 **Acceptance criteria**
 
