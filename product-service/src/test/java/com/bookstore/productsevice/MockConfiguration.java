@@ -54,8 +54,8 @@ public class MockConfiguration {
             }
 
             @Override
-            public long deleteByOwnerUsername(String ownerUsername) {
-                return 0;
+            public List<TaskMaster> deleteByOwnerUsername(String ownerUsername) {
+                return List.of();
             }
 
             @Override

@@ -12,6 +12,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.stereotype.Component;
 
+import java.util.List;
+
 @Component
 public class UserEventConsumer {
 
@@ -57,18 +59,13 @@ public class UserEventConsumer {
             return;
         }
 
-        // Look up the task master first so we can evict its cache entry.
-        TaskMaster taskMaster = taskMasterRepository.findByOwnerUsername(username).orElse(null);
-
-        // Idempotent: deleting zero documents is a normal outcome on redelivery.
-        long taskMastersDeleted = taskMasterRepository.deleteByOwnerUsername(username);
-        long applicationsDeleted = applicationRepository.deleteAllByApplicantUsername(username);
-
-        if (taskMaster != null) {
+        List<TaskMaster> deletedTaskMasters = taskMasterRepository.deleteByOwnerUsername(username);
+        for (TaskMaster taskMaster : deletedTaskMasters) {
             productCacheService.evictOnDelete(taskMaster.getId());
         }
+        long applicationsDeleted = applicationRepository.deleteAllByApplicantUsername(username);
 
         logger.info("USER_DELETED cascade for '{}': taskMasters={}, applications={}",
-                username, taskMastersDeleted, applicationsDeleted);
+                username, deletedTaskMasters.size(), applicationsDeleted);
     }
 }

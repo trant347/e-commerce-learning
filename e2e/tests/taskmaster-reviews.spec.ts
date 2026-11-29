@@ -210,8 +210,12 @@ test.describe.serial('Optional TaskMaster booking reviews through the real stack
         },
       });
       expect(created.ok()).toBe(true);
-      if (!taskMaster) taskMaster = await created.json();
-      else otherTaskMaster = await created.json();
+      const profile = await created.json();
+      if (!taskMaster) taskMaster = profile;
+      else otherTaskMaster = profile;
+      const listed = await anonymousApi.get('/products', { params: { name } });
+      expect(listed.ok()).toBe(true);
+      expect(await listed.json()).toEqual([expect.objectContaining({ id: profile.id })]);
     }
     await expect.poll(async () => {
       const response = await requesterApi.get(`/payment-service/api/wallet/${requester.username}`);
@@ -223,12 +227,23 @@ test.describe.serial('Optional TaskMaster booking reviews through the real stack
   });
 
   test.afterAll(async () => {
-    for (const api of [requesterApi, ownerApi, outsiderApi, adminApi, anonymousApi]) await api?.dispose();
-    if (adminToken) {
-      for (const user of [requester, owner, outsider]) await deleteUserAsAdmin(adminToken, user.username);
-    }
-    for (const state of [requesterState, ownerState]) {
-      if (fs.existsSync(state)) fs.unlinkSync(state);
+    try {
+      if (adminToken) {
+        for (const user of [requester, owner, outsider]) await deleteUserAsAdmin(adminToken, user.username);
+      }
+      const createdProfiles = [taskMaster, otherTaskMaster].filter(Boolean);
+      if (createdProfiles.length > 0) {
+        await expect.poll(async () => Promise.all(createdProfiles.map(async ({ name }) => {
+          const listed = await anonymousApi.get('/products', { params: { name } });
+          return listed.ok() ? await listed.json() : null;
+        })), { timeout: 30_000, message: 'Review fixtures should disappear from the catalog after owner deletion' })
+          .toEqual(createdProfiles.map(() => []));
+      }
+    } finally {
+      for (const api of [requesterApi, ownerApi, outsiderApi, adminApi, anonymousApi]) await api?.dispose();
+      for (const state of [requesterState, ownerState]) {
+        if (fs.existsSync(state)) fs.unlinkSync(state);
+      }
     }
   });
 
