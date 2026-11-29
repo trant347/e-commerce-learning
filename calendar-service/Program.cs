@@ -49,6 +49,7 @@ builder.Services.AddSingleton<IKafkaDeadLetterProducer, KafkaDeadLetterProducer>
 builder.Services.AddSingleton<IPaymentResultProcessor, PaymentResultProcessor>();
 
 builder.Services.AddOptions<JwtSettings>().Bind(builder.Configuration.GetSection("JwtSettings"));
+builder.Services.AddSingleton<CalendarDelegationValidator>();
 
 builder.Services.AddHttpClient<ITaskMasterApiClient, TaskMasterApiClient>((sp, client) =>
 {

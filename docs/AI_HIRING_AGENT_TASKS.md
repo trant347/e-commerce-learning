@@ -103,9 +103,12 @@ adds the real calendar MCP endpoint, and AH-04 replaces the legacy booking tool.
    The singleton registry can still hold tool metadata. Handle cancellation and
    dispose of execution-scoped resources.
 4. **Validate delegated calls separately in calendar.** Record whether to
-   extend the existing middleware/manual checks or add a dedicated ASP.NET
-   authentication scheme and policy. Keep existing user routes compatible with
-   marketplace tokens that have no audience claim.
+   use explicit enforcement or a dedicated ASP.NET authentication scheme.
+   **Decision:** Use explicit enforcement with `CalendarDelegationValidator`.
+   In AH-03, every protected MCP invocation must validate its bearer token
+   against the scope required by that tool and use the returned actor for
+   domain checks. Do not fall back to `HttpContext.User`. Keep existing REST
+   routes and their marketplace JWT middleware unchanged.
 5. **Prove the handoff against a stub.** Show that an authenticated read-only
    call reaches the stub as the right user, concurrent callers remain isolated,
    and execution can work without a request `HttpContext`. AH-15 and AH-17

@@ -75,6 +75,7 @@ services:
     - SagaReconciliation__ClaimTtlSeconds=45
     - Escrow__CustodyUserId=${PAYMENT_CUSTODY_USER_ID:-admin-custody}
     - JwtSettings__Secret=${JwtSecret:?JwtSecret must be set in .env and be at least 32 characters}
+    - CalendarDelegation__SigningKey=${CALENDAR_DELEGATION_SIGNING_KEY:-}
     - ExternalServices__ProductServiceBaseUrl=http://product-service:8080
     - ExternalServices__PaymentServiceBaseUrl=http://payment-service:8080
     - OTEL_SDK_DISABLED=true
