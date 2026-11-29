@@ -1,14 +1,15 @@
-using System.Text.Json;
+using ai_assistant_service.Services.Contracts;
 using ai_assistant_service.Services.Tools;
 using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
+using System.Text.Json;
 
 namespace ai_assistant_service.Services.Mcp;
 
 /// <summary>
 /// Wraps a remote MCP tool as a local <see cref="IToolDefinition"/>.
 /// The tool metadata (name, description, schema) comes from the remote MCP server;
-/// execution is forwarded via <see cref="McpClientTool.CallAsync"/>.
+/// execution is forwarded via the server's <see cref="IMcpExecutor"/>.
 /// </summary>
 public sealed class McpRemoteTool : IToolDefinition, IParameterEnumConstrainable
 {
@@ -16,10 +17,12 @@ public sealed class McpRemoteTool : IToolDefinition, IParameterEnumConstrainable
     private readonly object _schemaLock = new();
     private volatile object _parametersSchema;
     private readonly Dictionary<string, Dictionary<string, object>> _propertyOverrides = new();
+    private readonly IMcpExecutor _executor;
 
-    public McpRemoteTool(McpClientTool mcpTool)
+    public McpRemoteTool(McpClientTool mcpTool, IMcpExecutor executor)
     {
         _mcpTool = mcpTool;
+        _executor = executor;
 
         // Normalize the MCP JSON Schema into the simple format Ollama expects.
         // MCP/Spring AI schemas may include $schema, additionalProperties, etc.
@@ -62,13 +65,10 @@ public sealed class McpRemoteTool : IToolDefinition, IParameterEnumConstrainable
         IReadOnlyDictionary<string, string> arguments,
         CancellationToken cancellationToken)
     {
-        // Convert string arguments to object? for the MCP CallAsync API.
-        var mcpArgs = arguments.ToDictionary(
-            kvp => kvp.Key,
-            kvp => (object?)kvp.Value);
-
-        var result = await _mcpTool.CallAsync(
-            mcpArgs,
+        var result = await _executor.ExecuteMcpToolAsync(
+            toolName: _mcpTool.Name,
+            arguments: arguments,
+            executionContext: executionContext,
             cancellationToken: cancellationToken);
 
         // Extract text content from the CallToolResult.

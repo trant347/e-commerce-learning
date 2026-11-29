@@ -91,6 +91,7 @@ builder.Services.AddSingleton<IValidateOptions<CategoryResolutionOptions>, Categ
 builder.Services.AddHttpClient<IJevDecisionClient, JevDecisionClient>(
     client => client.Timeout = Timeout.InfiniteTimeSpan);
 builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddSingleton<CalendarDelegationTokenIssuer>();
 builder.Services.AddSingleton<CategoryCatalogSnapshotStore>();
 
 builder.Services.AddCors(options =>

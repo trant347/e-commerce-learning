@@ -1,7 +1,9 @@
+using ai_assistant_service.Auth;
 using ai_assistant_service.Services.Tools;
 using ModelContextProtocol.Client;
 using Microsoft.Extensions.Options;
 using ai_assistant_service.Configuration;
+using ai_assistant_service.Services.Contracts;
 
 namespace ai_assistant_service.Services.Mcp;
 
@@ -25,6 +27,7 @@ public sealed class McpToolDiscoveryService : BackgroundService
     private readonly McpDiscoveryOptions _discoveryOptions;
     private readonly ToolRegistry _toolRegistry;
     private readonly McpCategoryEnumRefresher _categoryRefresher;
+    private readonly CalendarDelegationTokenIssuer _calendarTokenIssuer;
     private readonly ILogger<McpToolDiscoveryService> _logger;
 
     private readonly object _stateLock = new();
@@ -37,12 +40,14 @@ public sealed class McpToolDiscoveryService : BackgroundService
         IOptions<McpDiscoveryOptions> discoveryOptions,
         ToolRegistry toolRegistry,
         McpCategoryEnumRefresher categoryRefresher,
+        CalendarDelegationTokenIssuer calendarTokenIssuer,
         ILogger<McpToolDiscoveryService> logger)
     {
         _configuration = configuration;
         _discoveryOptions = discoveryOptions.Value;
         _toolRegistry = toolRegistry;
         _categoryRefresher = categoryRefresher;
+        _calendarTokenIssuer = calendarTokenIssuer;
         _logger = logger;
     }
 
@@ -192,12 +197,7 @@ public sealed class McpToolDiscoveryService : BackgroundService
         connectCts.CancelAfter(ConnectTimeout);
         try
         {
-            var transport = new HttpClientTransport(new HttpClientTransportOptions
-            {
-                Endpoint = new Uri(server.Endpoint),
-                TransportMode = HttpTransportMode.Sse,
-                Name = server.Name
-            });
+            var transport = new HttpClientTransport(server.CreateTransportOptions());
 
             client = await McpClient.CreateAsync(transport, cancellationToken: connectCts.Token);
             var tools = await client.ListToolsAsync(cancellationToken: connectCts.Token);
@@ -224,7 +224,7 @@ public sealed class McpToolDiscoveryService : BackgroundService
 
             foreach (var mcpTool in tools)
             {
-                var remoteTool = new McpRemoteTool(mcpTool);
+                var remoteTool = new McpRemoteTool(mcpTool, GetMcpExecutor(server, mcpTool));
                 if (string.Equals(remoteTool.Name, McpCategoryEnumRefresher.SearchToolName, StringComparison.OrdinalIgnoreCase))
                 {
                     await _categoryRefresher.ApplyKnownCategoriesAsync(remoteTool, stoppingToken);
@@ -260,6 +260,11 @@ public sealed class McpToolDiscoveryService : BackgroundService
             return false;
         }
     }
+
+    private IMcpExecutor GetMcpExecutor(McpServerConfig server, McpClientTool tool) =>
+        string.Equals(server.Name, "calendar-service", StringComparison.OrdinalIgnoreCase)
+            ? new CalendarMcpExecutor(_calendarTokenIssuer, server)
+            : new ProductMcpExecutor(tool);
 
     private async Task DisposeExpiredRetiredClientsAsync()
     {

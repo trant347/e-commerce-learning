@@ -339,6 +339,7 @@ services:
     - OpenRouter__HttpReferer=${OPENROUTER_HTTP_REFERER:-}
     - ExternalServices__ProductServiceBaseUrl=http://product-service:8080
     - ExternalServices__BookingServiceBaseUrl=http://calendar-service:8080
+    - CalendarDelegation__SigningKey=${CALENDAR_DELEGATION_SIGNING_KEY:-}
     - Redis__ConnectionString=redis:6379
     - OTEL_SDK_DISABLED=true
     - JwtSettings__Secret=${JwtSecret:?JwtSecret must be set in .env and be at least 32 characters}

@@ -1,3 +1,5 @@
+using ModelContextProtocol.Client;
+
 namespace ai_assistant_service.Services.Mcp;
 
 /// <summary>
@@ -10,8 +12,17 @@ public sealed class McpServerConfig
     public required string Name { get; init; }
 
     /// <summary>
-    /// The SSE endpoint URL of the MCP server,
+    /// The absolute MCP endpoint URL,
     /// e.g. "http://product-service:8080/sse".
     /// </summary>
     public required string Endpoint { get; init; }
+
+    public HttpTransportMode TransportMode { get; init; } = HttpTransportMode.Sse;
+
+    internal HttpClientTransportOptions CreateTransportOptions() => new()
+    {
+        Endpoint = new Uri(Endpoint, UriKind.Absolute),
+        TransportMode = TransportMode,
+        Name = Name
+    };
 }

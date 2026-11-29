@@ -67,7 +67,7 @@
 - Unit/integration tests cover valid, missing, malformed, and mismatched identity.
 - Existing public behavior, if any, is explicitly identified and preserved.
 
-### [ ] AH-02 - Implement delegated MCP authorization
+### [x] AH-02 - Implement delegated MCP authorization
 
 **Estimate:** 1-2 weeks  
 **Dependencies:** AH-01  
@@ -100,8 +100,10 @@ adds the real calendar MCP endpoint, and AH-04 replaces the legacy booking tool.
    sessions. If per-call isolation is unproven, use execution-scoped clients.
    Never mutate shared `HttpClient.DefaultRequestHeaders` or store tokens,
    mutable user headers, or a scoped `ICurrentUserAccessor` in shared tools.
-   The singleton registry can still hold tool metadata. Handle cancellation and
-   dispose of execution-scoped resources.
+   **Decision:** Use an execution-scoped HTTP client, transport, and MCP session
+   for calendar tool calls. Keep the bearer credential on that transport and
+   reject redirects and cross-origin sends. Dispose of the session on completion
+   or cancellation. Shared discovery remains separate.
 4. **Validate delegated calls separately in calendar.** Record whether to
    use explicit enforcement or a dedicated ASP.NET authentication scheme.
    **Decision:** Use explicit enforcement with `CalendarDelegationValidator`.
@@ -141,9 +143,9 @@ adds the real calendar MCP endpoint, and AH-04 replaces the legacy booking tool.
   transport, endpoint, registration API, and AH-02 authentication integration.
   Calendar has no existing .NET MCP server pattern to reuse.
 - Demonstrate discovery and an authenticated call, plus unauthenticated rejection.
-  The AI client currently forces SSE; coordinate client configuration if the
-  chosen transport differs. Re-estimate before delivery if the spike exposes
-  more work than the current allocation.
+  Configure discovery and delegated execution with the same MCP endpoint and
+  transport mode (defaults to SSE). Re-estimate before delivery if the spike
+  exposes more work than the current allocation.
 - Add the selected MCP server, mirroring product-service's `McpToolsConfig`
   explicit-registration principle rather than assuming a .NET equivalent exists.
 - Explicitly register narrow tools for:
