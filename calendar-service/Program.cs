@@ -9,9 +9,11 @@ using calendar_service.Services.Implementation;
 using Consul;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
+using ModelContextProtocol.Server;
 using OpenTelemetry.Metrics;
 using OpenTelemetry.Resources;
 using OpenTelemetry.Trace;
+using System.Reflection;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -34,6 +36,10 @@ builder.Services.AddOpenTelemetry()
         .AddAspNetCoreInstrumentation()
         .AddHttpClientInstrumentation()
         .AddOtlpExporter(opt => opt.Endpoint = new Uri(otelEndpoint)));
+
+builder.Services.AddMcpServer()
+    .WithHttpTransport()
+    .WithToolsFromAssembly();
 
 builder.Services.AddOptions<KafkaProducerConfig>().Bind(builder.Configuration.GetSection("KafkaProducerConfig"));
 
@@ -112,6 +118,27 @@ app.UseMiddleware<JwtAuthMiddleware>();
 app.UseAuthorization();
 
 app.MapControllers();
+
+app.MapMcp("/mcp");
+
+app.Lifetime.ApplicationStarted.Register(() =>
+{
+    var logger = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("BookingMcpStartup");
+
+    var toolNames = Assembly.GetExecutingAssembly()
+        .GetTypes()
+        .Where(t => t.GetCustomAttribute<McpServerToolTypeAttribute>() is not null)
+        .SelectMany(t => t.GetMethods(BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic))
+        .Select(m => m.GetCustomAttribute<McpServerToolAttribute>())
+        .Where(attr => attr is not null)
+        .Select(attr => attr!.Name ?? "unnamed_tool")
+        .ToList();
+
+    logger.LogInformation(
+        "Booking API MCP server exposed at '/mcp' with {ToolCount} tool(s): {Tools}",
+        toolNames.Count,
+        string.Join(", ", toolNames));
+});
 
 // Map the Health Check endpoint
 // This creates the /health endpoint that will return 200 OK if the app is running.
