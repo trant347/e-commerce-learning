@@ -6,10 +6,16 @@ using Microsoft.IdentityModel.Tokens;
 
 namespace calendar_service.Auth;
 
-public sealed record CalendarDelegatedActor(string Actor, string? AgentRunId, string? ActionId);
+public sealed record CalendarDelegatedActor(string Actor, string? AgentRunId, string? ActionId)
+{
+    public bool IsBookingAdmin { get; init; }
+}
 
 public sealed class CalendarDelegationValidator
 {
+    internal const string BookingsReadScope = "calendar:bookings:read";
+    private const string BookingsAdminReadScope = "calendar:bookings:read:admin";
+
     private readonly TokenValidationParameters? _validationParameters;
     private readonly JwtSecurityTokenHandler _handler = new() { MapInboundClaims = false };
 
@@ -64,10 +70,11 @@ public sealed class CalendarDelegationValidator
         {
             var principal = _handler.ValidateToken(header.Parameter, _validationParameters, out _);
             var subjects = principal.FindAll(JwtRegisteredClaimNames.Sub).Take(2).ToArray();
+            var scopes = principal.FindAll("scope")
+                .SelectMany(claim => claim.Value.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+                .ToHashSet(StringComparer.Ordinal);
             if (subjects.Length != 1 || string.IsNullOrWhiteSpace(subjects[0].Value)
-                || !principal.FindAll("scope")
-                    .SelectMany(claim => claim.Value.Split(' ', StringSplitOptions.RemoveEmptyEntries))
-                    .Contains(requiredScope, StringComparer.Ordinal))
+                || !scopes.Contains(requiredScope))
             {
                 return null;
             }
@@ -75,7 +82,10 @@ public sealed class CalendarDelegationValidator
             return new CalendarDelegatedActor(
                 subjects[0].Value,
                 principal.FindFirst("agentRunId")?.Value,
-                principal.FindFirst("actionId")?.Value);
+                principal.FindFirst("actionId")?.Value)
+            {
+                IsBookingAdmin = requiredScope == BookingsReadScope && scopes.Contains(BookingsAdminReadScope)
+            };
         }
         catch (SecurityTokenException)
         {

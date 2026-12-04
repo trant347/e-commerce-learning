@@ -23,7 +23,7 @@ public sealed class CalendarDelegationTokenIssuerTests
         var issuer = CreateIssuer(DelegationKey);
         var handler = new JwtSecurityTokenHandler { MapInboundClaims = false };
 
-        var encoded = issuer.CreateToken(context, "calendar:bookings:read");
+        var encoded = issuer.CreateToken(context, "calendar:bookings:read", "get_booking");
         var identity = handler.ValidateToken(encoded, new TokenValidationParameters
         {
             IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(DelegationKey)),
@@ -41,6 +41,22 @@ public sealed class CalendarDelegationTokenIssuerTests
     }
 
     [Theory]
+    [InlineData("ROLE_ADMIN", "get_booking", true)]
+    [InlineData("ADMIN", "get_booking", true)]
+    [InlineData("ROLE_USER", "get_booking", false)]
+    [InlineData("ROLE_ADMIN", "list_my_bookings", false)]
+    public void CreateToken_GrantsAdminReadOnlyForAnAuthenticatedAdminLookingUpABooking(
+        string role, string tool, bool expected)
+    {
+        var context = ToolExecutionContext.ForAuthenticatedChat(new UserAccessor(role), "trace");
+        var encoded = CreateIssuer(DelegationKey).CreateToken(context, CalendarDelegationPolicy.BookingsReadScope, tool);
+        var scopes = new JwtSecurityTokenHandler().ReadJwtToken(encoded).Claims
+            .Where(claim => claim.Type == "scope").Select(claim => claim.Value);
+
+        Assert.Equal(expected, scopes.Contains(CalendarDelegationPolicy.BookingsAdminReadScope));
+    }
+
+    [Theory]
     [InlineData(null)]
     [InlineData("short")]
     [InlineData(MarketplaceKey)]
@@ -50,7 +66,7 @@ public sealed class CalendarDelegationTokenIssuerTests
         var context = new ToolExecutionContext("alice", ["calendar:bookings:read"], "trace");
 
         var error = Assert.Throws<InvalidOperationException>(
-            () => issuer.CreateToken(context, "calendar:bookings:read"));
+            () => issuer.CreateToken(context, "calendar:bookings:read", "get_booking"));
         Assert.Contains("CalendarDelegation:SigningKey", error.Message);
         Assert.DoesNotContain(MarketplaceKey, error.Message);
     }
@@ -61,4 +77,12 @@ public sealed class CalendarDelegationTokenIssuerTests
             ["CalendarDelegation:SigningKey"] = signingKey,
             ["JwtSettings:Secret"] = MarketplaceKey
         }).Build(), TimeProvider.System);
+
+    private sealed class UserAccessor(string role) : ICurrentUserAccessor
+    {
+        public CurrentUser GetRequiredUser() => new("alice", [role])
+        {
+            Scopes = [CalendarDelegationPolicy.BookingsAdminReadScope]
+        };
+    }
 }

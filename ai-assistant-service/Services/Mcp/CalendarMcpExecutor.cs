@@ -21,7 +21,7 @@ public sealed class CalendarMcpExecutor(CalendarDelegationTokenIssuer tokenIssue
         var options = server.CreateTransportOptions();
         options.AdditionalHeaders = new Dictionary<string, string>
         {
-            ["Authorization"] = $"Bearer {tokenIssuer.CreateToken(executionContext, authorizedScope)}"
+            ["Authorization"] = $"Bearer {tokenIssuer.CreateToken(executionContext, authorizedScope, toolName)}"
         };
         using var httpClient = new HttpClient(new CalendarOriginHandler(options.Endpoint));
         await using var transport = new HttpClientTransport(options, httpClient, ownsHttpClient: false);

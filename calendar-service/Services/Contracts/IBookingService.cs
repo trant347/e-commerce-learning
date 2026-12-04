@@ -1,4 +1,5 @@
-﻿using calendar_service.Model;
+﻿using calendar_service.Auth;
+using calendar_service.Model;
 using Payment.Contracts.V1;
 
 namespace calendar_service.Services.Contracts
@@ -96,6 +97,10 @@ namespace calendar_service.Services.Contracts
         /// Idempotent: safe to invoke on Kafka redelivery.
         /// </summary>
         Task<long> DeleteForUserAsync(string username);
+
+
+        Task<Booking?> GetVisibleBookingAsync(
+            string bookingId, CalendarDelegatedActor actor, CancellationToken cancellationToken);
     }
 
     public class AcceptResult

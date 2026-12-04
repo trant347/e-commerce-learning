@@ -51,6 +51,8 @@ public sealed class ToolExecutionContext
 
     internal bool IsFromValidatedMarketplaceLogin { get; private init; }
 
+    internal bool IsBookingAdmin { get; private init; }
+
     internal static ToolExecutionContext ForAuthenticatedChat(
         ICurrentUserAccessor currentUserAccessor,
         string correlationId)
@@ -61,7 +63,8 @@ public sealed class ToolExecutionContext
             currentUser.Scopes.Prepend(CalendarDelegationPolicy.BookingsReadScope),
             correlationId)
         {
-            IsFromValidatedMarketplaceLogin = true
+            IsFromValidatedMarketplaceLogin = true,
+            IsBookingAdmin = currentUser.Roles.Any(role => role is "ROLE_ADMIN" or "ADMIN")
         };
     }
 

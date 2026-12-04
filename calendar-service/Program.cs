@@ -1,4 +1,5 @@
 using calendar_service.Auth;
+using calendar_service.Mcp;
 using calendar_service.MessageQueue;
 using calendar_service.Middleware;
 using calendar_service.Models.ConsulConfig;
@@ -37,9 +38,12 @@ builder.Services.AddOpenTelemetry()
         .AddHttpClientInstrumentation()
         .AddOtlpExporter(opt => opt.Endpoint = new Uri(otelEndpoint)));
 
+
+builder.Services.AddHttpContextAccessor();
+
 builder.Services.AddMcpServer()
-    .WithHttpTransport()
-    .WithToolsFromAssembly();
+    .WithHttpTransport(options => options.Stateless = true)
+    .WithTools<CalendarMcpTools>();
 
 builder.Services.AddOptions<KafkaProducerConfig>().Bind(builder.Configuration.GetSection("KafkaProducerConfig"));
 

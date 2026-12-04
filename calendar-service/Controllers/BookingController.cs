@@ -1,4 +1,3 @@
-using System.ComponentModel;
 using System.Security.Claims;
 using calendar_service.Contracts;
 using calendar_service.Filters;
@@ -6,7 +5,6 @@ using calendar_service.Model;
 using calendar_service.Services.Clients;
 using calendar_service.Services.Contracts;
 using Microsoft.AspNetCore.Mvc;
-using ModelContextProtocol.Server;
 using Payment.Contracts.V1;
 
 namespace calendar_service.Controllers
@@ -22,7 +20,6 @@ namespace calendar_service.Controllers
     /// </remarks>
     [ApiController]
     [Route("api/booking")]
-    [McpServerToolType]
     [TypeFilter(typeof(BookingExceptionFilter))]
     public class BookingController : ControllerBase
     {
@@ -179,9 +176,7 @@ namespace calendar_service.Controllers
         /// <response code="403">Caller is not a party to the booking.</response>
         /// <response code="404">No booking with that id.</response>
         [HttpGet("{id}")]
-        [McpServerTool(Name = "get_booking")]
-        [Description("Returns a single booking by id.")]
-        public async Task<ActionResult<Booking>> Get([Description("The unique id of the booking to retrieve.")] string id)
+        public async Task<IActionResult> Get(string id)
         {
             var caller = CurrentUsername();
             if (string.IsNullOrEmpty(caller)) return Unauthorized();

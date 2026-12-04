@@ -15,7 +15,7 @@ namespace ai_assistant_service.Auth
         internal const string Audience = "calendar-service";
         internal const string TokenType = "calendar-delegation+jwt";
 
-        internal string CreateToken(ToolExecutionContext executionContext, string authorizedScope)
+        internal string CreateToken(ToolExecutionContext executionContext, string authorizedScope, string toolName)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(authorizedScope);
 
@@ -37,6 +37,9 @@ namespace ai_assistant_service.Auth
                 new(JwtRegisteredClaimNames.Sub, executionContext.Actor),
                 new("scope", authorizedScope)
             };
+            if (toolName == "get_booking" && authorizedScope == CalendarDelegationPolicy.BookingsReadScope
+                && executionContext.IsBookingAdmin)
+                claims.Add(new Claim("scope", CalendarDelegationPolicy.BookingsAdminReadScope));
             if (executionContext.AgentRunId is { } runId)
                 claims.Add(new Claim("agentRunId", runId));
             if (executionContext.ActionId is { } actionId)

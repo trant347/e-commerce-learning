@@ -1,4 +1,5 @@
-﻿using calendar_service.Model;
+﻿using calendar_service.Auth;
+using calendar_service.Model;
 using calendar_service.Services.Contracts;
 using calendar_service.Services.DAO;
 using Microsoft.Extensions.Logging;
@@ -800,6 +801,17 @@ namespace calendar_service.Services.Implementation
                 "Deleted {DeletedCount} booking(s) for user '{Normalized}' (acknowledged={Acknowledged}).",
                 result.DeletedCount, normalized, result.IsAcknowledged);
             return result.DeletedCount;
+        }
+
+        public async Task<Booking?> GetVisibleBookingAsync(
+            string bookingId, CalendarDelegatedActor actor, CancellationToken cancellationToken)
+        {
+            var booking = await _collection.Find(b => b.Id == bookingId).FirstOrDefaultAsync(cancellationToken);
+            return booking is not null && (actor.IsBookingAdmin
+                || string.Equals(actor.Actor, booking.RequesterUsername, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(actor.Actor, booking.TaskMasterUsername, StringComparison.OrdinalIgnoreCase))
+                ? booking
+                : null;
         }
 
         // Usernames are stored and compared lowercased so that lookups can use plain

@@ -5,6 +5,7 @@ namespace ai_assistant_service.Auth;
 internal static class CalendarDelegationPolicy
 {
     internal const string BookingsReadScope = "calendar:bookings:read";
+    internal const string BookingsAdminReadScope = "calendar:bookings:read:admin";
 
     internal static string? GetAuthorizedScope(string toolName, ToolExecutionContext executionContext)
     {
