@@ -60,7 +60,9 @@ public sealed class ToolExecutionContext
         var currentUser = currentUserAccessor.GetRequiredUser();
         return new ToolExecutionContext(
             currentUser.Username,
-            currentUser.Scopes.Prepend(CalendarDelegationPolicy.BookingsReadScope),
+            currentUser.Scopes
+                .Prepend(CalendarDelegationPolicy.BookingsReadScope)
+                .Prepend(CalendarDelegationPolicy.AvailabilityReadScope),
             correlationId)
         {
             IsFromValidatedMarketplaceLogin = true,

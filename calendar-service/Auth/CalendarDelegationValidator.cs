@@ -14,6 +14,7 @@ public sealed record CalendarDelegatedActor(string Actor, string? AgentRunId, st
 public sealed class CalendarDelegationValidator
 {
     internal const string BookingsReadScope = "calendar:bookings:read";
+    internal const string AvailabilityReadScope = "calendar:availability:read";
     private const string BookingsAdminReadScope = "calendar:bookings:read:admin";
 
     private readonly TokenValidationParameters? _validationParameters;

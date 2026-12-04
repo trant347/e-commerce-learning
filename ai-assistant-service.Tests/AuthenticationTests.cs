@@ -50,7 +50,7 @@ public sealed class AuthenticationTests : IClassFixture<AuthenticationTests.AiAs
     }
 
     [Fact]
-    public async Task Chat_WithMarketplaceTokenWithoutScopes_AllowsOnlyDelegatedBookingReads()
+    public async Task Chat_WithMarketplaceTokenWithoutScopes_AllowsOnlyDelegatedCalendarReads()
     {
         _factory.Assistant.Reset();
         using var client = _factory.CreateClient();
@@ -64,6 +64,8 @@ public sealed class AuthenticationTests : IClassFixture<AuthenticationTests.AiAs
         Assert.Equal("alice", context.Actor);
         Assert.Equal("calendar:bookings:read", CalendarDelegationPolicy.GetAuthorizedScope("get_booking", context));
         Assert.Equal("calendar:bookings:read", CalendarDelegationPolicy.GetAuthorizedScope("list_my_bookings", context));
+        Assert.Equal("calendar:availability:read",
+            CalendarDelegationPolicy.GetAuthorizedScope("get_taskmaster_availability", context));
         Assert.Null(CalendarDelegationPolicy.GetAuthorizedScope("send_offer", context));
     }
 
@@ -76,11 +78,12 @@ public sealed class AuthenticationTests : IClassFixture<AuthenticationTests.AiAs
     }
 
     [Fact]
-    public void CalendarDelegation_WithActorAndScopeButNoValidatedLogin_DeniesBookingRead()
+    public void CalendarDelegation_WithActorAndScopeButNoValidatedLogin_DeniesCalendarReads()
     {
-        var context = new ToolExecutionContext("alice", ["calendar:bookings:read"], "trace");
+        var context = new ToolExecutionContext("alice", ["calendar:bookings:read", "calendar:availability:read"], "trace");
 
         Assert.Null(CalendarDelegationPolicy.GetAuthorizedScope("get_booking", context));
+        Assert.Null(CalendarDelegationPolicy.GetAuthorizedScope("get_taskmaster_availability", context));
     }
 
     [Fact]

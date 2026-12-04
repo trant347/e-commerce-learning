@@ -29,6 +29,7 @@ public sealed class CalendarMcpGetBookingTests
     private const string MissingId = "507f1f77bcf86cd799439012";
     private const string ReadScope = "calendar:bookings:read";
     private const string AdminScope = "calendar:bookings:read:admin";
+    private const string AvailabilityScope = "calendar:availability:read";
     private const string SigningKey = "test-only-signing-key-for-calendar-mcp";
 
     [Theory]
@@ -43,7 +44,8 @@ public sealed class CalendarMcpGetBookingTests
         await using var client = await ConnectAsync(app, actor, scope, timeout.Token);
 
         var tools = await client.ListToolsAsync(cancellationToken: timeout.Token);
-        Assert.Equal("get_booking", Assert.Single(tools).Name);
+        Assert.Equal(new[] { "get_booking", "get_taskmaster_availability", "list_my_bookings" },
+            tools.Select(tool => tool.Name).Order(StringComparer.Ordinal));
         var result = await CallAsync(client, BookingId.ToUpperInvariant(), timeout.Token);
 
         Assert.False(result.IsError);
@@ -99,6 +101,119 @@ public sealed class CalendarMcpGetBookingTests
         Assert.Equal(AssertPayload(missing).GetRawText(), AssertPayload(forbidden).GetRawText());
     }
 
+    [Theory]
+    [InlineData(20, false)]
+    [InlineData(21, true)]
+    public async Task ListMyBookings_ReturnsBoundedResultsForTheSignedRequester(int matched, bool hasMore)
+    {
+        BsonDocument? query = null;
+        FindOptions<Booking, Booking>? options = null;
+        var (app, _) = await StartAsync((filter, find) =>
+        {
+            query = filter;
+            options = find;
+            return Enumerable.Range(0, matched).Select(i => new Booking
+            {
+                Id = (matched - i).ToString("x24"), RequesterUsername = "alice",
+                Status = Booking.StatusAccepted, ProofFileUrl = "private"
+            }).ToArray();
+        });
+        await using var host = app;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await using var client = await ConnectAsync(app, "ALICE", $"{ReadScope} {AdminScope}", timeout.Token);
+
+        var result = await client.CallToolAsync("list_my_bookings",
+            new Dictionary<string, object?> { ["status"] = " accepted ", ["requesterUsername"] = "other" },
+            cancellationToken: timeout.Token);
+
+        Assert.False(result.IsError);
+        Assert.Equal("alice", query!["RequesterUsername"].AsString);
+        Assert.Equal(Booking.StatusAccepted, query["Status"].AsString);
+        Assert.Equal(21, options!.Limit);
+        var sort = options.Sort!.Render(new RenderArgs<Booking>(
+            BsonSerializer.SerializerRegistry.GetSerializer<Booking>(), BsonSerializer.SerializerRegistry));
+        Assert.Equal(new BsonDocument { { "CreatedAt", -1 }, { "_id", -1 } }, sort);
+        var payload = AssertPayload(result);
+        Assert.Equal(hasMore, payload.GetProperty("hasMore").GetBoolean());
+        var bookings = payload.GetProperty("bookings").EnumerateArray().ToArray();
+        Assert.Equal(20, bookings.Length);
+        Assert.Equal(matched.ToString("x24"), bookings[0].GetProperty("id").GetString());
+        Assert.False(bookings[0].TryGetProperty("proofFileUrl", out _));
+    }
+
+    [Fact]
+    public async Task GetTaskMasterAvailability_ReportsOccupiedTimeInsideTheRequestedRange()
+    {
+        BsonDocument? query = null;
+        var day = new DateTime(2030, 3, 10, 0, 0, 0, DateTimeKind.Utc);
+        var (app, _) = await StartAsync((filter, _) =>
+        {
+            query = filter;
+            return
+            [
+                new Booking { SlotStart = day.AddHours(11), DurationHours = 2 },
+                new Booking { SlotStart = day.AddHours(7), DurationHours = 2 },
+                new Booking { SlotStart = day.AddHours(8), DurationHours = 2 }
+            ];
+        });
+        await using var host = app;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await using var client = await ConnectAsync(app, "alice", AvailabilityScope, timeout.Token);
+
+        var result = await client.CallToolAsync("get_taskmaster_availability", new Dictionary<string, object?>
+        {
+            ["taskMasterId"] = BookingId.ToUpperInvariant(), ["start"] = "2030-03-10T10:00+01:00", ["end"] = "2030-03-10T12:00Z"
+        }, cancellationToken: timeout.Token);
+
+        Assert.False(result.IsError);
+        Assert.Equal(BookingId, query!["TaskMasterId"].AsString);
+        Assert.Equal(day.AddHours(12), query["SlotStart"]["$lt"].ToUniversalTime());
+        Assert.Equal(day.AddHours(9 - Booking.MaxDurationHours), query["SlotStart"]["$gte"].ToUniversalTime());
+        Assert.Equal(new BsonArray { Booking.StatusAccepted, Booking.StatusInProgress, Booking.StatusImplemented,
+            Booking.StatusCompleted }, query["Status"]["$in"]);
+        var payload = AssertPayload(result);
+        Assert.Equal(day.AddHours(9), payload.GetProperty("start").GetDateTime());
+        Assert.Collection(payload.GetProperty("occupied").EnumerateArray(),
+            slot => AssertInterval(slot, day.AddHours(9), day.AddHours(10)),
+            slot => AssertInterval(slot, day.AddHours(11), day.AddHours(12)));
+    }
+
+    [Fact]
+    public async Task AdditionalReads_RejectWrongScopesAndInvalidInputsBeforeQuery()
+    {
+        var (app, collection) = await StartAsync();
+        await using var host = app;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await using var bookingClient = await ConnectAsync(app, "alice", ReadScope, timeout.Token);
+        await using var availabilityClient = await ConnectAsync(app, "alice", AvailabilityScope, timeout.Token);
+
+        AssertError("UNAUTHORIZED", await bookingClient.CallToolAsync("get_taskmaster_availability",
+            cancellationToken: timeout.Token));
+        AssertError("UNAUTHORIZED", await availabilityClient.CallToolAsync("list_my_bookings",
+            cancellationToken: timeout.Token));
+        AssertError("INVALID_BOOKING_STATUS", await bookingClient.CallToolAsync("list_my_bookings",
+            new Dictionary<string, object?> { ["status"] = "UNKNOWN" }, cancellationToken: timeout.Token));
+        AssertError("INVALID_TASKMASTER_ID", await availabilityClient.CallToolAsync("get_taskmaster_availability",
+            cancellationToken: timeout.Token));
+        foreach (var (start, end) in new[]
+        {
+            ("2030-03-10T09:00", "2030-03-10T12:00Z"),
+            ("2030-03-10T09:00Z", "2030-03-10T09:00Z"),
+            ("2030-03-10T09:00Z", "2030-05-10T09:00Z")
+        })
+            AssertError("INVALID_AVAILABILITY_RANGE", await availabilityClient.CallToolAsync("get_taskmaster_availability",
+                new Dictionary<string, object?> { ["taskMasterId"] = BookingId, ["start"] = start, ["end"] = end },
+                cancellationToken: timeout.Token));
+        VerifyNoQuery(collection);
+    }
+
+    private static void AssertInterval(JsonElement slot, DateTime start, DateTime end)
+    {
+        Assert.Equal(new[] { "start", "end" }, slot.EnumerateObject().Select(property => property.Name));
+        Assert.Equal(start, slot.GetProperty("start").GetDateTime());
+        Assert.Equal(end, slot.GetProperty("end").GetDateTime());
+    }
+
     private static ValueTask<CallToolResult> CallAsync(McpClient client, string? id, CancellationToken cancellationToken) =>
         client.CallToolAsync("get_booking",
             id is null ? new Dictionary<string, object?>() : new Dictionary<string, object?> { ["id"] = id },
@@ -122,24 +237,27 @@ public sealed class CalendarMcpGetBookingTests
             It.IsAny<FilterDefinition<Booking>>(), It.IsAny<FindOptions<Booking, Booking>>(),
             It.IsAny<CancellationToken>()), Times.Never);
 
-    private static async Task<(WebApplication App, Mock<IMongoCollection<Booking>> Collection)> StartAsync()
+    private static async Task<(WebApplication App, Mock<IMongoCollection<Booking>> Collection)> StartAsync(
+        Func<BsonDocument, FindOptions<Booking, Booking>, IEnumerable<Booking>>? find = null)
     {
         var collection = new Mock<IMongoCollection<Booking>>();
         collection.SetupGet(c => c.Indexes).Returns(Mock.Of<IMongoIndexManager<Booking>>());
         collection.Setup(c => c.FindAsync(
                 It.IsAny<FilterDefinition<Booking>>(), It.IsAny<FindOptions<Booking, Booking>>(),
                 It.IsAny<CancellationToken>()))
-            .ReturnsAsync((FilterDefinition<Booking> filter, FindOptions<Booking, Booking> _, CancellationToken _) =>
+            .ReturnsAsync((FilterDefinition<Booking> filter, FindOptions<Booking, Booking> options, CancellationToken _) =>
             {
                 var args = new RenderArgs<Booking>(BsonSerializer.SerializerRegistry.GetSerializer<Booking>(),
                     BsonSerializer.SerializerRegistry);
-                var documents = filter.Render(args)["_id"].AsObjectId == ObjectId.Parse(BookingId)
-                    ? new[] { new Booking
+                var query = filter.Render(args);
+                var documents = find?.Invoke(query, options)
+                    ?? (query["_id"].AsObjectId == ObjectId.Parse(BookingId)
+                    ? [new Booking
                     {
                         Id = BookingId, TaskMasterUsername = "owner", RequesterUsername = "alice",
                         ProofFileUrl = "private", RequestMessage = "private"
-                    } }
-                    : Array.Empty<Booking>();
+                    }]
+                    : []);
                 var cursor = new Mock<IAsyncCursor<Booking>>();
                 cursor.SetupGet(c => c.Current).Returns(documents);
                 cursor.SetupSequence(c => c.MoveNextAsync(It.IsAny<CancellationToken>()))

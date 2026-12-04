@@ -282,12 +282,28 @@ namespace calendar_service.Services.Implementation
         /// Optionally filters by status.
         /// </summary>
         public Task<List<Booking>> ListOutgoingForRequesterAsync(string requesterUsername, string? status)
+            => FindOutgoingForRequester(requesterUsername, status).ToListAsync();
+
+        public Task<List<Booking>> ListRecentOutgoingForRequesterAsync(
+            string requesterUsername, string? status, int limit, CancellationToken cancellationToken)
+            => FindOutgoingForRequester(requesterUsername, status)
+                .ThenByDescending(b => b.Id)
+                .Limit(limit)
+                .ToListAsync(cancellationToken);
+
+        private IOrderedFindFluent<Booking, Booking> FindOutgoingForRequester(string requesterUsername, string? status)
         {
             var fb = Builders<Booking>.Filter;
             var filter = fb.Eq(b => b.RequesterUsername, NormalizeUsername(requesterUsername));
             if (!string.IsNullOrEmpty(status)) filter &= fb.Eq(b => b.Status, status);
-            return _collection.Find(filter).SortByDescending(b => b.CreatedAt).ToListAsync();
+            return _collection.Find(filter).SortByDescending(b => b.CreatedAt);
         }
+
+        public Task<List<Booking>> GetOccupiedBookingsAsync(
+            string taskMasterId, DateTime rangeStart, DateTime rangeEnd, CancellationToken cancellationToken)
+            => FindOverlappingAsync(taskMasterId, rangeStart, rangeEnd,
+                [Booking.StatusAccepted, Booking.StatusInProgress, Booking.StatusImplemented, Booking.StatusCompleted],
+                cancellationToken);
 
         /// <summary>Looks up a single booking by its Mongo ObjectId. Returns null if not found.</summary>
         public Task<Booking?> GetByIdAsync(string id)
@@ -859,8 +875,13 @@ namespace calendar_service.Services.Implementation
         /// range overlaps [rangeStart, rangeEnd) and whose Status is one of <paramref name="statuses"/>.
         /// Uses a bounded server-side prefilter then exact in-memory overlap check.
         /// </summary>
-        private async Task<List<Booking>> FindOverlappingAsync(
+        private Task<List<Booking>> FindOverlappingAsync(
             string taskMasterId, DateTime rangeStart, DateTime rangeEnd, params string[] statuses)
+            => FindOverlappingAsync(taskMasterId, rangeStart, rangeEnd, statuses, CancellationToken.None);
+
+        private async Task<List<Booking>> FindOverlappingAsync(
+            string taskMasterId, DateTime rangeStart, DateTime rangeEnd, string[] statuses,
+            CancellationToken cancellationToken)
         {
             var fb = Builders<Booking>.Filter;
             // Bound: a booking can overlap only if it starts strictly before rangeEnd and
@@ -869,7 +890,7 @@ namespace calendar_service.Services.Implementation
                          & fb.In(b => b.Status, statuses)
                          & fb.Lt(b => b.SlotStart, rangeEnd)
                          & fb.Gte(b => b.SlotStart, rangeStart.AddHours(-Booking.MaxDurationHours));
-            var candidates = await _collection.Find(filter).ToListAsync();
+            var candidates = await _collection.Find(filter).ToListAsync(cancellationToken);
             return candidates.Where(b => b.SlotEnd > rangeStart).ToList();
         }
     }

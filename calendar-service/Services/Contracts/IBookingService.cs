@@ -28,6 +28,10 @@ namespace calendar_service.Services.Contracts
 
         Task<List<Booking>> ListIncomingForTaskMasterAsync(string taskMasterUsername, string? status);
         Task<List<Booking>> ListOutgoingForRequesterAsync(string requesterUsername, string? status);
+        Task<List<Booking>> ListRecentOutgoingForRequesterAsync(
+            string requesterUsername, string? status, int limit, CancellationToken cancellationToken);
+        Task<List<Booking>> GetOccupiedBookingsAsync(
+            string taskMasterId, DateTime rangeStart, DateTime rangeEnd, CancellationToken cancellationToken);
         Task<Booking?> GetByIdAsync(string id);
 
         /// <summary>

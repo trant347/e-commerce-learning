@@ -1,9 +1,11 @@
 ﻿using calendar_service.Auth;
+using calendar_service.Model;
 using calendar_service.Services.Contracts;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 using MongoDB.Bson;
 using System.ComponentModel;
+using System.Globalization;
 using System.Text.Json;
 
 namespace calendar_service.Mcp
@@ -14,7 +16,10 @@ namespace calendar_service.Mcp
             CalendarDelegationValidator validator,
             IBookingService bookings)
     {
+        private const int BookingListLimit = 20;
         private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+        private static readonly string[] TimestampFormats =
+            ["yyyy-MM-dd'T'HH:mmzzz", "yyyy-MM-dd'T'HH:mm:sszzz", "yyyy-MM-dd'T'HH:mm:ss.FFFFFFFzzz"];
 
         [McpServerTool(Name = "get_booking")]
         [Description("Returns a single booking visible to the caller.")]
@@ -22,8 +27,7 @@ namespace calendar_service.Mcp
             CancellationToken cancellationToken,
             [Description("Required: the booking's 24-character hexadecimal ID.")] string? id = null)
         {
-            var request = http.HttpContext?.Request;
-            var actor = request is null ? null : validator.Validate(request, CalendarDelegationValidator.BookingsReadScope);
+            var actor = GetActor(CalendarDelegationValidator.BookingsReadScope);
             if (actor is null)
                 return Error("UNAUTHORIZED", "Valid booking-read delegation is required.");
 
@@ -35,10 +39,84 @@ namespace calendar_service.Mcp
             if (result is null)
                 return Error("BOOKING_NOT_FOUND", "No visible booking was found with that ID.");
 
-            return Reply(new BookingToolResult(
-                canonicalId, result.TaskMasterId, result.TaskMasterUsername, result.RequesterUsername,
-                result.SlotStart, result.SlotEnd, result.DurationHours,
-                result.Status, result.EscrowStatus, result.OfferedRatePerHour));
+            return Reply(BookingToolResult.From(result));
+        }
+
+        [McpServerTool(Name = "list_my_bookings")]
+        [Description("Lists the caller's 20 most recent outgoing bookings, newest first.")]
+        public async Task<CallToolResult> ListMyBookings(
+            CancellationToken cancellationToken,
+            [Description("Optional status: PENDING, ACCEPTED, IN_PROGRESS, IMPLEMENTED, COMPLETED, DECLINED, or CANCELLED.")]
+            string? status = null)
+        {
+            var actor = GetActor(CalendarDelegationValidator.BookingsReadScope);
+            if (actor is null)
+                return Error("UNAUTHORIZED", "Valid booking-read delegation is required.");
+
+            var normalizedStatus = status?.Trim().ToUpperInvariant();
+            if (normalizedStatus is not (null or Booking.StatusPending or Booking.StatusAccepted or Booking.StatusInProgress
+                or Booking.StatusImplemented or Booking.StatusCompleted or Booking.StatusDeclined or Booking.StatusCancelled))
+                return Error("INVALID_BOOKING_STATUS", "Provide a supported booking status or omit it.");
+
+            var results = await bookings.ListRecentOutgoingForRequesterAsync(
+                actor.Actor, normalizedStatus, BookingListLimit + 1, cancellationToken);
+            return Reply(new
+            {
+                bookings = results.Take(BookingListLimit).Select(BookingToolResult.From).ToArray(),
+                hasMore = results.Count > BookingListLimit
+            });
+        }
+
+        [McpServerTool(Name = "get_taskmaster_availability")]
+        [Description("Returns occupied intervals for a TaskMaster in the requested range. An empty result only means no occupying bookings were found.")]
+        public async Task<CallToolResult> GetTaskMasterAvailability(
+            CancellationToken cancellationToken,
+            [Description("Required: the TaskMaster's 24-character hexadecimal ID.")] string? taskMasterId = null,
+            [Description("Required: inclusive ISO 8601 range start with a timezone offset or Z.")] string? start = null,
+            [Description("Required: exclusive ISO 8601 range end with a timezone offset or Z, no more than 31 days after start.")]
+            string? end = null)
+        {
+            if (GetActor(CalendarDelegationValidator.AvailabilityReadScope) is null)
+                return Error("UNAUTHORIZED", "Valid availability-read delegation is required.");
+
+            if (taskMasterId is not { Length: 24 } || !ObjectId.TryParse(taskMasterId, out var id))
+                return Error("INVALID_TASKMASTER_ID", "Provide a 24-character hexadecimal TaskMaster ID.");
+
+            if (!TryParseUtc(start, out var rangeStart) || !TryParseUtc(end, out var rangeEnd)
+                || rangeStart < DateTime.MinValue.AddHours(Booking.MaxDurationHours)
+                || rangeEnd <= rangeStart || rangeEnd - rangeStart > TimeSpan.FromDays(31))
+                return Error("INVALID_AVAILABILITY_RANGE", "Provide a timezone-qualified, increasing range of at most 31 days.");
+
+            var occupied = await bookings.GetOccupiedBookingsAsync(id.ToString(), rangeStart, rangeEnd, cancellationToken);
+            return Reply(new
+            {
+                taskMasterId = id.ToString(),
+                start = rangeStart,
+                end = rangeEnd,
+                occupied = occupied.OrderBy(booking => booking.SlotStart).Select(booking => new
+                {
+                    start = booking.SlotStart < rangeStart ? rangeStart : booking.SlotStart,
+                    end = booking.SlotEnd > rangeEnd ? rangeEnd : booking.SlotEnd
+                }).ToArray()
+            });
+        }
+
+        private CalendarDelegatedActor? GetActor(string scope) =>
+            http.HttpContext is { } context ? validator.Validate(context.Request, scope) : null;
+
+        private static bool TryParseUtc(string? value, out DateTime utc)
+        {
+            utc = default;
+            if (value is not { Length: >= 17 and <= 33 })
+                return false;
+
+            var timestamp = value.EndsWith('Z') ? value[..^1] + "+00:00" : value;
+            if (!DateTimeOffset.TryParseExact(timestamp, TimestampFormats, CultureInfo.InvariantCulture,
+                DateTimeStyles.None, out var parsed))
+                return false;
+
+            utc = parsed.UtcDateTime;
+            return true;
         }
 
         private static CallToolResult Error(string code, string message) =>
