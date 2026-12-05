@@ -131,7 +131,7 @@ adds the real calendar MCP endpoint, and AH-04 replaces the legacy booking tool.
 - Integration tests prove propagation, isolation, disposal/cancellation, and
   execution without `HttpContext`; AH-03 adds the real calendar MCP endpoint.
 
-### [ ] AH-03 - Add the calendar-service MCP server and read tools
+### [x] AH-03 - Add the calendar-service MCP server and read tools
 
 **Estimate:** 1-2 weeks  
 **Dependencies:** AH-02  
@@ -139,13 +139,12 @@ adds the real calendar MCP endpoint, and AH-04 replaces the legacy booking tool.
 
 **Scope**
 
-- Complete a bounded .NET MCP compatibility spike: record package/version,
-  transport, endpoint, registration API, and AH-02 authentication integration.
-  Calendar has no existing .NET MCP server pattern to reuse.
+- Complete a bounded .NET MCP compatibility spike and record the decisions in
+  [spec section 11.5](AI_HIRING_AGENT_SPEC.md#115-calendar-mcp-server).
 - Demonstrate discovery and an authenticated call, plus unauthenticated rejection.
   Configure discovery and delegated execution with the same MCP endpoint and
-  transport mode (defaults to SSE). Re-estimate before delivery if the spike
-  exposes more work than the current allocation.
+  explicit Streamable HTTP transport for calendar. Product discovery keeps its
+  legacy SSE configuration.
 - Add the selected MCP server, mirroring product-service's `McpToolsConfig`
   explicit-registration principle rather than assuming a .NET equivalent exists.
 - Explicitly register narrow tools for:
@@ -163,6 +162,12 @@ adds the real calendar MCP endpoint, and AH-04 replaces the legacy booking tool.
 - Availability queries require a bounded date range.
 - Tool errors have machine-readable codes and expose no stack traces.
 - Contract and authorization tests cover each tool.
+
+**Completion evidence:** `CalendarMcpGetBookingTests` exercises the calendar MCP
+endpoint over Streamable HTTP with a mocked MongoDB collection. It covers
+discovery, signed calls, missing or insufficient delegation, booking visibility,
+and the 31-day availability limit across timezone offsets. `CalendarMcpExecutorTests`
+separately verifies the assistant's delegated transport against a stub.
 
 ### [ ] AH-04 - Replace the local booking tool with calendar MCP
 

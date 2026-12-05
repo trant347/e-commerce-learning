@@ -540,11 +540,13 @@ Example result:
 
 The `FlattenToString`/`NormalizePlaceholder` path must not apply to hiring tools. Any retained compatibility normalization for existing product search must be explicit and isolated to that read-only tool; it must not silently affect mutation parameters.
 
-### 11.5 Calendar MCP server prerequisite
+### 11.5 Calendar MCP server
 
-Calendar-service has no MCP server package or .NET MCP server integration today. Product-service's `McpToolsConfig` is the precedent for explicit tool registration, not a reusable .NET server implementation.
+AH-03 selected `ModelContextProtocol.AspNetCore` **2.4.0** for calendar-service on .NET 8. The server uses `AddMcpServer().WithHttpTransport(options => options.Stateless = true).WithTools<CalendarMcpTools>()` and exposes `/mcp` via `MapMcp("/mcp")`. The assistant uses the same configured endpoint and explicit `StreamableHttp` mode for discovery and delegated execution. Product-service remains on legacy HTTP+SSE.
 
-Before AH-03 implementation, complete a bounded compatibility spike and record the selected .NET server package, supported version, transport, endpoint, registration API, and authentication integration. The current AI client forces SSE; selecting another transport requires coordinated client configuration changes. The spike must demonstrate discovery and an authenticated tool call, including rejection of an unauthenticated call. Re-estimate AH-03 if this integration cannot fit its current allocation.
+Discovery does not carry a user credential. Each protected tool invocation validates the AH-02 bearer token with `CalendarDelegationValidator` and does not fall back to the marketplace principal. `get_booking` and `list_my_bookings` require `calendar:bookings:read`; `get_booking` honors the signed `calendar:bookings:read:admin` grant, while `list_my_bookings` always lists only the delegated requester's outgoing bookings. `get_taskmaster_availability` requires `calendar:availability:read` and returns occupied intervals without booking details.
+
+The calendar MCP endpoint tests verify discovery, authenticated reads, and rejection of unauthenticated or insufficiently scoped calls. Replacing the assistant's legacy `GetBookingsTool` remains AH-04.
 
 ---
 

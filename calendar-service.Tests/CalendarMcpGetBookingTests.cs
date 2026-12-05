@@ -207,6 +207,31 @@ public sealed class CalendarMcpGetBookingTests
         VerifyNoQuery(collection);
     }
 
+    [Theory]
+    [InlineData("2030-03-01T09:00+01:00", "2030-04-01T09:00+01:00", true)]
+    [InlineData("2030-03-01T09:00+01:00", "2030-04-01T09:00Z", false)]
+    [InlineData("2030-03-01T09:00Z", "2030-04-01T09:30+01:00", true)]
+    public async Task GetTaskMasterAvailability_ExerciseRangeContract(string start, string end, bool expectedSuccess)
+    {
+        var (app, collection) = await StartAsync((_, _) => []);
+        await using var host = app;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await using var client = await ConnectAsync(app, "alice", AvailabilityScope, timeout.Token);
+
+        var result = await client.CallToolAsync("get_taskmaster_availability", new Dictionary<string, object?>
+        {
+            ["taskMasterId"] = BookingId, ["start"] = start, ["end"] = end
+        }, cancellationToken: timeout.Token);
+
+        if (expectedSuccess)
+            Assert.False(result.IsError);
+        else
+        {
+            AssertError("INVALID_AVAILABILITY_RANGE", result);
+            VerifyNoQuery(collection);
+        }
+    }
+
     private static void AssertInterval(JsonElement slot, DateTime start, DateTime end)
     {
         Assert.Equal(new[] { "start", "end" }, slot.EnumerateObject().Select(property => property.Name));
