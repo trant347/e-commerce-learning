@@ -20,7 +20,7 @@ public class AiAssistantServiceTests
     public async Task Chat_ResolvesChatOnceAndPreservesPromptHistoryToolsAndResultIds(bool onDemandSearchEnabled)
     {
         var first = new RecordingTool("search_task_masters", """[{"id":"tm-1","name":"Alice"}]""");
-        var second = new RecordingTool("get_bookings", "[]");
+        var second = new RecordingTool("list_my_bookings", """{"bookings":[],"hasMore":false}""");
         var client = new RecordingClient((round, _) => Task.FromResult(round == 1
             ? Calls(Call("live-search", first.Name), Call("live-bookings", second.Name))
             : Answer("I found Alice.", "provider-resolved-model")));
@@ -42,7 +42,7 @@ public class AiAssistantServiceTests
         resolver.VerifyNoOtherCalls();
         Assert.Equal("I found Alice.", response.Answer);
         Assert.Equal("configured-model", response.Model);
-        Assert.Equal(["search_task_masters", "get_bookings"], response.Sources);
+        Assert.Equal(["search_task_masters", "list_my_bookings"], response.Sources);
         Assert.Equal("Alice", Assert.Single(response.Mentions).Name);
         Assert.Same(Context, first.LastContext);
         Assert.Same(Context, second.LastContext);
@@ -54,7 +54,7 @@ public class AiAssistantServiceTests
             ["system", "user", "assistant", "tool", "assistant",
              "user", "assistant", "user", "assistant", "user", "user"],
             initial.Select(m => m.Role));
-        Assert.Equal("test system prompt", initial[0].Content);
+        Assert.StartsWith("test system prompt", initial[0].Content);
         Assert.Equal("recent question one", initial[5].Content);
         Assert.Equal("recent answer one", initial[6].Content);
         Assert.Equal("recent question two", initial[7].Content);
@@ -72,6 +72,21 @@ public class AiAssistantServiceTests
         Assert.All(client.Requests[0].Tools!, tool =>
             Assert.Equal(JsonValueKind.Object, tool.Parameters.ValueKind));
         Assert.Equal(client.Requests[0].Token, client.Requests[1].Token);
+    }
+
+    [Fact]
+    public async Task CalendarToolNotDiscovered_ReturnsUnavailableWithoutProducingBookingData()
+    {
+        var client = new RecordingClient((_, _) =>
+            Task.FromResult(Calls(Call("calendar", "list_my_bookings"))));
+        var (service, _) = Service(client, []);
+
+        var response = await service.ChatAsync(new ChatRequest { Message = "Show my bookings" },
+            Context, CancellationToken.None);
+
+        Assert.Equal("Calendar information is temporarily unavailable. Please try again shortly.", response.Answer);
+        Assert.Empty(response.Sources);
+        Assert.Single(client.Requests);
     }
 
     [Fact]

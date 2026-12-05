@@ -338,7 +338,6 @@ services:
     - OpenRouter__ApiKey=${OPENROUTER_API_KEY:-}
     - OpenRouter__HttpReferer=${OPENROUTER_HTTP_REFERER:-}
     - ExternalServices__ProductServiceBaseUrl=http://product-service:8080
-    - ExternalServices__BookingServiceBaseUrl=http://calendar-service:8080
     - CalendarDelegation__SigningKey=${CALENDAR_DELEGATION_SIGNING_KEY:-}
     - Redis__ConnectionString=redis:6379
     - OTEL_SDK_DISABLED=true

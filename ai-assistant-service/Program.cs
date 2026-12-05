@@ -104,16 +104,6 @@ builder.Services.AddCors(options =>
     });
 });
 
-builder.Services.AddHttpClient<IBookingApiClient, BookingApiClient>((sp, client) =>
-{
-    var config = sp.GetRequiredService<IConfiguration>();
-    var baseUrl = config["ExternalServices:BookingServiceBaseUrl"] ?? "http://calendar-service:8080";
-    client.BaseAddress = new Uri(baseUrl);
-});
-
-// Local tools — booking tool remains local until calendar-service has MCP.
-// Product-service tools are discovered dynamically via MCP below.
-builder.Services.AddSingleton<IToolDefinition, GetBookingsTool>();
 builder.Services.AddSingleton<ToolRegistry>();
 builder.Services.AddSingleton<McpCategoryEnumRefresher>();
 builder.Services.AddScoped<CategoryDecisionService>();

@@ -44,11 +44,13 @@ ai-assistant-service
   |     +-- get_task_master_by_id
   |     +-- get_categories
   |
-  +-- Local calendar REST wrapper
-        +-- get_bookings
+  +-- Calendar-service MCP (delegated reads)
+        +-- get_booking
+        +-- list_my_bookings
+        +-- get_taskmaster_availability
 ```
 
-The LLM runs a tool-calling loop inside a single HTTP request. Product tools are discovered through MCP. Calendar access is still implemented as a local `GetBookingsTool`.
+The LLM runs a tool-calling loop inside a single HTTP request. Product and calendar tools are discovered through MCP. Calendar calls use the signed-in user's delegated context.
 
 ### 2.2 Current tool-calling chat limitations
 
@@ -58,9 +60,9 @@ The LLM runs a tool-calling loop inside a single HTTP request. Product tools are
 | Artificially short chat context | The shared `AI_CHAT_HISTORY_MESSAGE_LIMIT` currently bounds browser and service history to five messages | Fixed message-count selection should eventually become token-budgeted; conversation history still cannot be the authoritative record of hiring constraints or approvals |
 | No durable agent state | The service has no workflow database or persisted plan | Restarts and new chat sessions lose negotiation progress |
 | Fixed tool loop | A request is limited to five tool-calling rounds | It supports short lookups, not long-running business workflows |
-| Request authentication implemented; tool identity propagation missing | Chat now validates the marketplace JWT and obtains username and roles through `ICurrentUserAccessor`; tool execution has no trusted identity parameter | Preserve AH-01 authentication and extend trusted identity into tool execution rather than trusting request-body or model-supplied identity |
-| No delegated authorization | Remote MCP tools are discovered through application-lifetime connections without per-user authorization context | State-changing tools cannot determine which user authorized an action |
-| Calendar access is read-only and incomplete | `get_bookings` only safely retrieves a booking when an ID is supplied | The assistant cannot list the caller's bookings, check availability, or create a booking |
+| Request-scoped identity | Chat validates the marketplace JWT and forwards an explicit execution context to calendar tools | Background execution still needs to reconstruct persisted authorization |
+| Read-only delegated authorization | Calendar calls use isolated, scoped bearer delegation; discovery has no user credential | State-changing tools still need action-specific authorization and approval |
+| Calendar access is read-only | The assistant can read visible bookings, list the caller's outgoing bookings, and check occupied intervals | The assistant cannot create or change a booking |
 | No hiring tools | Product MCP tools search and read TaskMaster data only | The assistant can recommend but cannot hire |
 | No negotiation domain | A booking has one `OfferedRatePerHour`, followed by accept or decline | There is no counteroffer, revision history, expiration, or negotiation policy |
 | No event-driven resumption | The assistant does not consume negotiation or booking response events | A TaskMaster response cannot wake or resume an agent run |
@@ -546,7 +548,7 @@ AH-03 selected `ModelContextProtocol.AspNetCore` **2.4.0** for calendar-service 
 
 Discovery does not carry a user credential. Each protected tool invocation validates the AH-02 bearer token with `CalendarDelegationValidator` and does not fall back to the marketplace principal. `get_booking` and `list_my_bookings` require `calendar:bookings:read`; `get_booking` honors the signed `calendar:bookings:read:admin` grant, while `list_my_bookings` always lists only the delegated requester's outgoing bookings. `get_taskmaster_availability` requires `calendar:availability:read` and returns occupied intervals without booking details.
 
-The calendar MCP endpoint tests verify discovery, authenticated reads, and rejection of unauthenticated or insufficiently scoped calls. Replacing the assistant's legacy `GetBookingsTool` remains AH-04.
+The calendar MCP endpoint tests verify discovery, authenticated reads, and rejection of unauthenticated or insufficiently scoped calls. AH-04 removed the legacy `GetBookingsTool`; chat reports calendar lookup failures without treating them as booking data.
 
 ---
 

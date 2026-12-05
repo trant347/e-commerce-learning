@@ -70,14 +70,32 @@ public sealed class ToolRegistry
         if (tool is null)
             return $"Tool '{toolName}' is not registered.";
 
+        var isCalendarRead = tool is McpRemoteTool && Auth.CalendarDelegationPolicy.RequiredScope(tool.Name) is not null;
         var reservedArgument = arguments.Keys.FirstOrDefault(IsReservedExecutionMetadata);
         if (reservedArgument is not null)
         {
+            if (isCalendarRead)
+                throw new CalendarToolFailure("INVALID_CALENDAR_ARGUMENTS");
+
             return JsonSerializer.Serialize(new
             {
                 error = "reserved_execution_metadata",
                 message = $"Tool argument '{reservedArgument}' is controlled by the application and cannot be supplied by the model."
             });
+        }
+
+        if (isCalendarRead)
+        {
+            var calendarArgs = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var (name, value) in arguments)
+            {
+                if (value.ValueKind == JsonValueKind.Null)
+                    continue;
+                if (value.ValueKind != JsonValueKind.String)
+                    throw new CalendarToolFailure("INVALID_CALENDAR_ARGUMENTS");
+                calendarArgs.Add(name, value.GetString()!);
+            }
+            return await tool.ExecuteAsync(executionContext, calendarArgs, cancellationToken);
         }
 
         if (string.Equals(

@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json;
+using ai_assistant_service.Auth;
 using ai_assistant_service.Configuration;
 using ai_assistant_service.Contracts;
 using ai_assistant_service.Services.ChatModels;
@@ -25,6 +26,12 @@ public sealed class AiAssistantService : IAiAssistantService
 
     // Guard against infinite tool-call loops
     private const int MaxToolRounds = 5;
+    private const string CalendarInstructions =
+        " For a specific booking use get_booking; for the signed-in user's outgoing bookings use list_my_bookings; " +
+        "for a TaskMaster's schedule use get_taskmaster_availability. Ask for missing IDs or date ranges rather than guessing. " +
+        "Only use successful calendar tool results from this request for booking or availability claims. " +
+        "If the required tool is unavailable, say you cannot verify the calendar information. " +
+        "No occupied intervals does not guarantee a TaskMaster is available.";
     private const string EagerSearchSystemPrompt =
         "You are a TaskMaster marketplace assistant. Use only live tool results from this request for provider or booking claims. " +
         "Never invent provider names, rates, ratings, locations, availability or booking details. " +
@@ -152,6 +159,7 @@ public sealed class AiAssistantService : IAiAssistantService
             ? new List<ChatModelMessage>
                 { new(ChatModelRoles.System, onDemandSearch ? OnDemandSearchSystemPrompt : EagerSearchSystemPrompt) }
             : new List<ChatModelMessage>(_prompt.Messages);
+        messages[0] = new ChatModelMessage(ChatModelRoles.System, messages[0].Content + CalendarInstructions);
         var usedCallIds = messages.SelectMany(message => message.ToolCalls ?? [])
             .Select(call => call.Id).ToHashSet(StringComparer.Ordinal);
 
@@ -358,12 +366,16 @@ public sealed class AiAssistantService : IAiAssistantService
                 }
 
                 _logger.LogInformation("Executing tool={ToolName}", toolName);
-                var registeredToolName = _toolRegistry.Get(toolName)?.Name
-                    ?? AiAssistantTelemetry.UnregisteredTool;
+                var registeredTool = _toolRegistry.Get(toolName);
+                var registeredToolName = registeredTool?.Name ?? AiAssistantTelemetry.UnregisteredTool;
+                var isCalendarRead = CalendarDelegationPolicy.RequiredScope(toolName.ToLowerInvariant()) is not null;
 
                 string result;
                 try
                 {
+                    if (isCalendarRead && registeredTool is null)
+                        throw new CalendarToolFailure(string.Empty);
+
                     result = await _toolRegistry.ExecuteAsync(
                         executionContext,
                         toolName,
@@ -373,9 +385,23 @@ public sealed class AiAssistantService : IAiAssistantService
                     if (!executedToolNames.Contains(toolName, StringComparer.Ordinal))
                         executedToolNames.Add(toolName);
                 }
-                catch (OperationCanceledException)
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested || !isCalendarRead)
                 {
                     throw;
+                }
+                catch (Exception exception) when (isCalendarRead)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    telemetry.ToolCallCompleted(registeredToolName, succeeded: false);
+                    _logger.LogWarning("Calendar tool failed: tool={ToolName}, exception type={ExceptionType}",
+                        registeredToolName, exception.GetType().Name);
+                    telemetry.Succeeded(false);
+                    return SafeAnswer(model, exception switch
+                    {
+                        CalendarToolFailure failure => failure.Answer,
+                        UnauthorizedAccessException => new CalendarToolFailure("UNAUTHORIZED").Answer,
+                        _ => CalendarToolFailure.UnavailableAnswer
+                    });
                 }
                 catch (Exception exception)
                 {

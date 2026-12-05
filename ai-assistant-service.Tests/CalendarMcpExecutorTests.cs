@@ -3,6 +3,10 @@ using System.IdentityModel.Tokens.Jwt;
 using System.Text;
 using System.Text.Json;
 using ai_assistant_service.Auth;
+using ai_assistant_service.Configuration;
+using ai_assistant_service.Contracts;
+using ai_assistant_service.Services;
+using ai_assistant_service.Services.Contracts;
 using ai_assistant_service.Services.Mcp;
 using ai_assistant_service.Services.Tools;
 using Microsoft.AspNetCore.Builder;
@@ -10,9 +14,12 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
 using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
+using Moq;
 using Xunit;
 
 namespace ai_assistant_service.Tests;
@@ -34,8 +41,8 @@ public sealed class CalendarMcpExecutorTests
                 CreateContext("alice"), timeout.Token),
             executor.ExecuteMcpToolAsync("list_my_bookings", EmptyArguments, CreateContext("bob"), timeout.Token));
 
-        Assert.Equal("alice", Assert.IsType<TextContentBlock>(Assert.Single(results[0].Content)).Text);
-        Assert.Equal("bob", Assert.IsType<TextContentBlock>(Assert.Single(results[1].Content)).Text);
+        Assert.Equal("alice", Assert.IsType<JsonElement>(results[0].StructuredContent).GetProperty("actor").GetString());
+        Assert.Equal("bob", Assert.IsType<JsonElement>(results[1].StructuredContent).GetProperty("actor").GetString());
         Assert.Equal(2, stub.Sessions.Count);
         Assert.Empty(stub.ActiveSessions);
         Assert.All(stub.Sessions.Values, session => Assert.Equal("calendar:bookings:read", session.Scope));
@@ -50,6 +57,94 @@ public sealed class CalendarMcpExecutorTests
                 Assert.Equal(("bob", "list_my_bookings"), (call.Actor, call.Tool));
                 Assert.Empty(call.Arguments.EnumerateObject());
             });
+    }
+
+    [Theory]
+    [InlineData("get_booking", null)]
+    [InlineData("list_my_bookings", null)]
+    [InlineData("get_taskmaster_availability", null)]
+    [InlineData("get_booking", "UNAUTHORIZED")]
+    [InlineData("get_booking", "offline")]
+    public async Task ChatUsesDiscoveredCalendarToolsAndDoesNotAskModelToInterpretFailures(string tool, string? failure)
+    {
+        await using var stub = await CalendarStub.StartAsync(failure);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var config = stub.CreateConfiguration();
+        var registry = new ToolRegistry([]);
+        var categoryOptions = Options.Create(new CategoryResolutionOptions());
+        var categories = new McpCategoryEnumRefresher(registry, categoryOptions,
+            new CategoryCatalogSnapshotStore(categoryOptions, TimeProvider.System), TimeProvider.System,
+            NullLogger<McpCategoryEnumRefresher>.Instance);
+        using var discovery = new McpToolDiscoveryService(config,
+            Options.Create(new McpDiscoveryOptions { CategoryRefreshIntervalSeconds = 0 }),
+            registry, categories,
+            new CalendarDelegationTokenIssuer(config, TimeProvider.System),
+            NullLogger<McpToolDiscoveryService>.Instance);
+        await discovery.StartAsync(timeout.Token);
+        await discovery.ExecuteTask!.WaitAsync(timeout.Token);
+
+        Assert.Equal(new[] { "get_booking", "get_taskmaster_availability", "list_my_bookings" },
+            registry.All.Select(definition => definition.Name).Order(StringComparer.Ordinal));
+        var model = new Mock<ITaskChatModelClient>(MockBehavior.Strict);
+        model.SetupGet(client => client.Profile).Returns(new TaskModelProfile("chat", "ollama", "test", 5, 10, 128));
+        var rounds = 0;
+        model.Setup(client => client.ChatAsync(It.IsAny<IReadOnlyList<ChatModelMessage>>(),
+                It.IsAny<IReadOnlyList<ChatModelTool>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((IReadOnlyList<ChatModelMessage> messages, IReadOnlyList<ChatModelTool> tools, CancellationToken _) =>
+            {
+                if (++rounds == 1)
+                {
+                    Assert.DoesNotContain(tools, definition => definition.Name == "get_bookings");
+                    Assert.Contains("Only use successful calendar tool results", messages[0].Content);
+                    var schema = Assert.Single(tools.Where(definition => definition.Name == "list_my_bookings")).Parameters;
+                    Assert.Equal("string", schema.GetProperty("properties").GetProperty("status").GetProperty("type").GetString());
+                    var args = tool switch
+                    {
+                        "get_booking" => new Dictionary<string, JsonElement>
+                            { ["id"] = JsonSerializer.SerializeToElement("507f1f77bcf86cd799439011") },
+                        "get_taskmaster_availability" => new Dictionary<string, JsonElement>
+                        {
+                            ["taskMasterId"] = JsonSerializer.SerializeToElement("507f1f77bcf86cd799439012"),
+                            ["start"] = JsonSerializer.SerializeToElement("2030-03-10T09:00Z"),
+                            ["end"] = JsonSerializer.SerializeToElement("2030-03-10T12:00Z")
+                        },
+                        _ => new Dictionary<string, JsonElement> { ["status"] = JsonSerializer.SerializeToElement<string?>(null) }
+                    };
+                    return new ChatModelResponse(new ChatModelMessage("assistant", null,
+                        [new ChatModelToolCall("read", tool, args)]));
+                }
+
+                var toolMessage = Assert.Single(messages.Where(message => message.Role == "tool"));
+                Assert.Equal("""{"actor":"alice"}""", toolMessage.Content);
+                return new ChatModelResponse(new ChatModelMessage("assistant", "Verified calendar information."));
+            });
+        var resolver = Mock.Of<ITaskChatModelResolver>(resolver => resolver.Resolve("chat") == model.Object);
+        var assistant = new AiAssistantService(
+            new AssistantPrompt(Options.Create(new PromptOptions { SystemPrompt = "Test." })),
+            resolver, registry, NullLogger<AiAssistantService>.Instance, Mock.Of<ISearchOrchestrator>());
+        var response = await assistant.ChatAsync(new ChatRequest { Message = "Check calendar information" },
+            CreateContext("alice"), timeout.Token);
+
+        Assert.Equal(failure is null ? 2 : 1, rounds);
+        Assert.Equal(failure is null ? [tool] : Array.Empty<string>(), response.Sources);
+        Assert.Equal(failure switch
+        {
+            "UNAUTHORIZED" => "I couldn't verify that you're authorized to access this calendar information.",
+            "offline" => CalendarToolFailure.UnavailableAnswer,
+            _ => "Verified calendar information."
+        }, response.Answer);
+        var call = Assert.Single(stub.Calls);
+        Assert.Equal(("alice", tool), (call.Actor, call.Tool));
+        Assert.Equal(tool switch
+        {
+            "get_booking" => ["id"],
+            "get_taskmaster_availability" => ["taskMasterId", "start", "end"],
+            _ => Array.Empty<string>()
+        }, call.Arguments.EnumerateObject().Select(property => property.Name));
+        Assert.Contains(stub.Sessions.Values, session => session == ("discovery", string.Empty));
+        Assert.Contains(stub.Sessions.Values, session => session == ("alice",
+            tool == "get_taskmaster_availability" ? "calendar:availability:read" : "calendar:bookings:read"));
+        await discovery.StopAsync(timeout.Token);
     }
 
     [Fact]
@@ -103,7 +198,7 @@ public sealed class CalendarMcpExecutorTests
         };
     }
 
-    private sealed class CalendarStub(WebApplication app) : IAsyncDisposable
+    private sealed class CalendarStub(WebApplication app, string? failure) : IAsyncDisposable
     {
         private readonly JwtSecurityTokenHandler _jwt = new() { MapInboundClaims = false };
         private readonly TokenValidationParameters _validation = new()
@@ -121,22 +216,20 @@ public sealed class CalendarMcpExecutorTests
         public readonly TaskCompletionSource SlowCallStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public readonly TaskCompletionSource ReleaseSlowCall = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public static async Task<CalendarStub> StartAsync()
+        public static async Task<CalendarStub> StartAsync(string? failure = null)
         {
             var builder = WebApplication.CreateSlimBuilder();
             builder.Logging.ClearProviders();
             builder.WebHost.UseUrls("http://127.0.0.1:0");
             var app = builder.Build();
-            var stub = new CalendarStub(app);
+            var stub = new CalendarStub(app, failure);
             app.MapMethods("/internal/calendar/mcp", ["POST", "DELETE"], stub.HandleAsync);
             await app.StartAsync();
             return stub;
         }
 
         public CalendarMcpExecutor CreateExecutor() => new(
-            new CalendarDelegationTokenIssuer(new ConfigurationBuilder().AddInMemoryCollection(
-                new Dictionary<string, string?> { ["CalendarDelegation:SigningKey"] = SigningKey }).Build(),
-                TimeProvider.System),
+            new CalendarDelegationTokenIssuer(CreateConfiguration(), TimeProvider.System),
             new McpServerConfig
             {
                 Name = "calendar-service",
@@ -144,17 +237,26 @@ public sealed class CalendarMcpExecutorTests
                 TransportMode = HttpTransportMode.StreamableHttp
             });
 
+        public IConfiguration CreateConfiguration() => new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["CalendarDelegation:SigningKey"] = SigningKey,
+                ["McpServers:0:Name"] = "calendar-service",
+                ["McpServers:0:Endpoint"] = $"{app.Urls.Single()}/internal/calendar/mcp",
+                ["McpServers:0:TransportMode"] = "StreamableHttp"
+            }).Build();
+
         public ValueTask DisposeAsync() => app.DisposeAsync();
 
         private async Task<IResult> HandleAsync(HttpRequest request)
         {
             Interlocked.Increment(ref _requests);
             var header = request.Headers.Authorization.ToString();
-            if (!header.StartsWith("Bearer ", StringComparison.Ordinal))
-                return Results.Unauthorized();
-            var principal = _jwt.ValidateToken(header["Bearer ".Length..], _validation, out _);
-            var actor = principal.FindFirst("sub")!.Value;
-            var scope = string.Join(' ', principal.FindAll("scope").Select(claim => claim.Value));
+            var principal = header.StartsWith("Bearer ", StringComparison.Ordinal)
+                ? _jwt.ValidateToken(header["Bearer ".Length..], _validation, out _)
+                : null;
+            var actor = principal?.FindFirst("sub")?.Value ?? "discovery";
+            var scope = string.Join(' ', principal?.FindAll("scope").Select(claim => claim.Value) ?? []);
             var sessionId = request.Headers["Mcp-Session-Id"].ToString();
 
             if (HttpMethods.IsDelete(request.Method))
@@ -183,8 +285,27 @@ public sealed class CalendarMcpExecutorTests
                 return Results.Unauthorized();
             if (!message.TryGetProperty("id", out _))
                 return Results.StatusCode(StatusCodes.Status202Accepted);
+            if (method == "tools/list")
+                return Reply(message, new
+                {
+                    tools = new[] { "get_booking", "list_my_bookings", "get_taskmaster_availability" }
+                        .Select(name => new
+                        {
+                            name,
+                            description = $"Caller-authorized {name}.",
+                            inputSchema = name == "list_my_bookings"
+                                ? JsonSerializer.SerializeToElement(new
+                                {
+                                    type = "object",
+                                    properties = new { status = new { type = new[] { "string", "null" } } }
+                                })
+                                : JsonSerializer.SerializeToElement(new { type = "object" })
+                        })
+                });
             if (method != "tools/call")
                 return Results.BadRequest();
+            if (principal is null)
+                return Results.Unauthorized();
 
             var parameters = message.GetProperty("params");
             var arguments = parameters.GetProperty("arguments").Clone();
@@ -195,7 +316,20 @@ public sealed class CalendarMcpExecutorTests
                 await ReleaseSlowCall.Task;
             }
 
-            return Reply(message, new { content = new[] { new { type = "text", text = actor } } });
+            if (failure == "offline")
+                return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+            if (failure is not null)
+                return Reply(message, new
+                {
+                    isError = true,
+                    structuredContent = new { code = failure },
+                    content = new[] { new { type = "text", text = "private diagnostic" } }
+                });
+            return Reply(message, new
+            {
+                structuredContent = new { actor },
+                content = new[] { new { type = "text", text = actor } }
+            });
         }
 
         private static IResult Reply(JsonElement message, object result) =>

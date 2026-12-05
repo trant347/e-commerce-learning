@@ -63,10 +63,7 @@ public sealed class McpToolDiscoveryService : BackgroundService
 
         _logger.LogInformation("[MCP Discovery] Discovering tools from {Count} MCP server(s)", servers.Length);
 
-        foreach (var server in servers)
-        {
-            await DiscoverWithRetryAsync(server, stoppingToken);
-        }
+        await Task.WhenAll(servers.Select(server => DiscoverWithRetryAsync(server, stoppingToken)));
 
         await RefreshCategoriesPeriodicallyAsync(servers, stoppingToken);
     }
@@ -96,10 +93,8 @@ public sealed class McpToolDiscoveryService : BackgroundService
                 await DisposeExpiredRetiredClientsAsync();
                 var result = await _categoryRefresher.RefreshAsync(stoppingToken);
                 // NoUsableCategories means the session answered, so it stays connected.
-                if (result is CategoryRefreshResult.Failed or CategoryRefreshResult.ToolsUnavailable)
-                {
-                    await ReconnectAsync(servers, stoppingToken);
-                }
+                await ReconnectAsync(servers,
+                    result is CategoryRefreshResult.Failed or CategoryRefreshResult.ToolsUnavailable, stoppingToken);
             }
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -112,7 +107,8 @@ public sealed class McpToolDiscoveryService : BackgroundService
     /// session is presumed dead) and any server that has never connected. One attempt
     /// per server; the next timer tick retries if it still fails.
     /// </summary>
-    private async Task ReconnectAsync(McpServerConfig[] servers, CancellationToken stoppingToken)
+    private async Task ReconnectAsync(
+        McpServerConfig[] servers, bool reconnectCatalog, CancellationToken stoppingToken)
     {
         string? catalogOwner;
         HashSet<string> connected;
@@ -122,7 +118,10 @@ public sealed class McpToolDiscoveryService : BackgroundService
             connected = new HashSet<string>(_clientsByServer.Keys, StringComparer.OrdinalIgnoreCase);
         }
 
-        foreach (var server in SelectServersToReconnect(servers, catalogOwner, connected))
+        var candidates = reconnectCatalog
+            ? SelectServersToReconnect(servers, catalogOwner, connected)
+            : servers.Where(server => !connected.Contains(server.Name));
+        foreach (var server in candidates)
         {
             _logger.LogInformation(
                 "[MCP Discovery] Reconnecting to '{Name}' at {Endpoint}",
@@ -200,11 +199,15 @@ public sealed class McpToolDiscoveryService : BackgroundService
             var transport = new HttpClientTransport(server.CreateTransportOptions());
 
             client = await McpClient.CreateAsync(transport, cancellationToken: connectCts.Token);
-            var tools = await client.ListToolsAsync(cancellationToken: connectCts.Token);
+            var discovered = await client.ListToolsAsync(cancellationToken: connectCts.Token);
+            var isCalendar = IsCalendarServer(server);
+            var tools = discovered.Where(tool =>
+                (CalendarDelegationPolicy.RequiredScope(tool.Name.ToLowerInvariant()) is not null) == isCalendar)
+                .ToArray();
 
             _logger.LogInformation(
                 "[MCP Discovery] Discovered {ToolCount} tool(s) from '{Name}': {ToolNames}",
-                tools.Count, server.Name,
+                tools.Length, server.Name,
                 string.Join(", ", tools.Select(t => t.Name)));
 
             McpClient? previousClient;
@@ -235,7 +238,8 @@ public sealed class McpToolDiscoveryService : BackgroundService
                     remoteTool.Name, server.Name);
             }
 
-            await _categoryRefresher.RefreshAsync(stoppingToken);
+            if (!isCalendar)
+                await _categoryRefresher.RefreshAsync(stoppingToken);
             return true;
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -262,9 +266,12 @@ public sealed class McpToolDiscoveryService : BackgroundService
     }
 
     private IMcpExecutor GetMcpExecutor(McpServerConfig server, McpClientTool tool) =>
-        string.Equals(server.Name, "calendar-service", StringComparison.OrdinalIgnoreCase)
+        IsCalendarServer(server)
             ? new CalendarMcpExecutor(_calendarTokenIssuer, server)
             : new ProductMcpExecutor(tool);
+
+    private static bool IsCalendarServer(McpServerConfig server) =>
+        string.Equals(server.Name, "calendar-service", StringComparison.OrdinalIgnoreCase);
 
     private async Task DisposeExpiredRetiredClientsAsync()
     {

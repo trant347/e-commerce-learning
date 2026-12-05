@@ -92,7 +92,14 @@ public sealed class McpRemoteTool : IToolDefinition, IParameterEnumConstrainable
                 var propDict = new Dictionary<string, object>();
 
                 if (prop.Value.TryGetProperty("type", out var typeEl))
-                    propDict["type"] = typeEl.GetString() ?? "string";
+                    if (typeEl.ValueKind == JsonValueKind.Array)
+                    {
+                        var types = typeEl.EnumerateArray().Where(value => value.ValueKind == JsonValueKind.String)
+                            .Select(value => value.GetString()).Where(type => type != "null").ToArray();
+                        propDict["type"] = types.Length == 1 ? types[0]! : typeEl.Clone();
+                    }
+                    else if (typeEl.ValueKind == JsonValueKind.String)
+                        propDict["type"] = typeEl.GetString()!;
 
                 if (prop.Value.TryGetProperty("description", out var descEl))
                     propDict["description"] = descEl.GetString() ?? string.Empty;

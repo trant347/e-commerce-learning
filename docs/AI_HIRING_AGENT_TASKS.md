@@ -169,7 +169,7 @@ discovery, signed calls, missing or insufficient delegation, booking visibility,
 and the 31-day availability limit across timezone offsets. `CalendarMcpExecutorTests`
 separately verifies the assistant's delegated transport against a stub.
 
-### [ ] AH-04 - Replace the local booking tool with calendar MCP
+### [x] AH-04 - Replace the local booking tool with calendar MCP
 
 **Estimate:** 1 week  
 **Dependencies:** AH-03  
@@ -186,12 +186,18 @@ separately verifies the assistant's delegated transport against a stub.
 
 **Acceptance criteria**
 
-- Authenticated users can query only their own booking data through chat.
+- Authenticated users can list only their own outgoing bookings. Individual
+  booking reads preserve AH-03's participant and delegated-admin rules.
 - The local duplicate booking implementation is no longer registered.
 - Discovered tool descriptions describe caller-authorized access, not unrestricted
   booking lists.
 - Calendar unavailability does not produce invented or success-shaped answers.
 - Integration tests cover successful, unauthorized, and unavailable MCP calls.
+
+**Completion evidence:** `CalendarMcpExecutorTests` exercises chat discovery and
+delegated Streamable HTTP calls against an MCP stub. Chat reports authorization
+failure or unavailability without asking the model to turn failed lookups into
+answers. The old REST client and `get_bookings` registration are removed.
 
 ---
 

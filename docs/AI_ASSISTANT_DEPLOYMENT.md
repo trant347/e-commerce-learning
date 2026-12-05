@@ -352,7 +352,7 @@ outcome below blocks production; task 14 approval remains separate.
 | Dedicated key | Evaluation-only key, USD 2 lifetime limit, no scheduled reset |
 | Observation window | One session, at most 30 application chat requests or 60 minutes, whichever comes first |
 | Baseline | Base Compose Ollama `chat`, `qwen3:8b`, unchanged 600/3000 s budgets |
-| Scope | Existing MCP tools, local read-only `get_bookings`, history and grounded answers |
+| Scope | Product MCP tools, delegated read-only calendar MCP tools, history and grounded answers |
 
 All application requests count toward 30, including follow-ups, warm-ups,
 failures and reruns. One chat request can make multiple billable model rounds
