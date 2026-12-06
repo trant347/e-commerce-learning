@@ -36,6 +36,7 @@
 | 4. Policy automation | AH-18 to AH-20 | Safe automatic counteroffers within approved limits |
 | 5. Agreement and booking | AH-21 to AH-22 | Exactly-once conversion from agreement to booking |
 | 6. UX and production readiness | AH-23 to AH-25 | Financial handoff, observability, and end-to-end proof |
+| Follow-up: MCP argument contracts | AH-26 to AH-27 | Validate each call against its tool's schema and retire global coercion |
 
 ---
 
@@ -781,10 +782,61 @@ answers. The old REST client and `get_bookings` registration are removed.
 
 ---
 
+## Follow-up: MCP argument contracts
+
+See [spec section 11.6](AI_HIRING_AGENT_SPEC.md#116-follow-up-schema-validation-across-mcp-tools).
+This track does not defer AH-09's typed arguments or mutation safeguards.
+
+### [ ] AH-26 - Validate calls against discovered MCP input schemas
+
+- **Dependencies:** AH-04
+- **Primary services:** `ai-assistant-service`, `calendar-service`
+
+**Scope**
+
+- Retain each tool's discovered `inputSchema` independently of the simplified
+  model-facing schema. Preserve JSON types through validation and dispatch.
+- Apply shared validation to all three calendar read tools, keeping delegated
+  identity separate from arguments and domain checks in calendar-service.
+- Return a stable validation error without calling the remote tool when
+  arguments are invalid or the schema cannot be validated.
+
+**Acceptance criteria**
+
+- Deterministic tests cover valid calls, required fields, omitted versus null
+  values as declared by the schema, wrong types, and no dispatch on failure.
+- The published calendar schemas describe the inputs callers actually need.
+  Valid calendar calls retain the same authorization and domain behavior.
+
+### [ ] AH-27 - Migrate legacy product MCP tools to strict argument validation
+
+- **Dependencies:** AH-26
+- **Primary services:** `ai-assistant-service`, `product-service`
+
+**Scope**
+
+- Apply AH-26's validator to product MCP calls using each tool's own schema.
+  Preserve numeric filters as numbers and align published schemas with the
+  server's actual inputs.
+- Remove global `FlattenToString`/`NormalizePlaceholder` coercion. If regression
+  tests justify a compatibility rule, keep it explicit and limited to read-only
+  `search_task_masters`, then validate the normalized arguments before dispatch.
+
+**Acceptance criteria**
+
+- Valid calls preserve existing search results, filter grounding, and category
+  behavior. Tests cover malformed arguments, numeric types, and any retained
+  compatibility rule.
+- No global coercion remains. A retained search rule does not apply to other
+  product calls, calendar reads, or hiring mutations.
+
+---
+
 ## Recommended implementation order
 
 ```text
 AH-01 -> AH-02 -> AH-03 -> AH-04
+                            +-> AH-26 -> AH-27
 
 AH-05 -> AH-06 -> AH-07
                   +-> AH-08

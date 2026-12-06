@@ -550,6 +550,16 @@ Discovery does not carry a user credential. Each protected tool invocation valid
 
 The calendar MCP endpoint tests verify discovery, authenticated reads, and rejection of unauthenticated or insufficiently scoped calls. AH-04 removed the legacy `GetBookingsTool`; chat reports calendar lookup failures without treating them as booking data.
 
+### 11.6 Follow-up: schema validation across MCP tools
+
+Product and calendar tools do not need a common argument format. Each owning service publishes its own MCP `inputSchema`, the JSON Schema for that tool's arguments. The assistant should validate model-generated arguments against the discovered schema before dispatch. A simplified model-facing schema helps the model generate calls but is not the execution contract.
+
+- Preserve JSON types across the tool pipeline. For example, do not turn `{"id":["abc"]}` into a booking ID or `{"maxRate":"50"}` into a number when the search schema declares a numeric field. Check required fields, nullability, and other constraints as declared by the tool. If a schema cannot be validated, do not dispatch the call.
+- Reject invalid arguments with a stable error code before invoking the remote tool. Keep actor, scopes, and action metadata separate from model arguments. Domain services still enforce authorization and business rules, such as booking visibility and availability range limits.
+- Remove global `FlattenToString`/`NormalizePlaceholder` coercion. Keep a compatibility rule only if deterministic tests demonstrate its value for read-only `search_task_masters`. For example, a rule may unwrap a single string in `category` but must not merge multiple categories or apply to other tools. Validate the result against the original schema before dispatch.
+
+AH-26 adds shared validation and applies it to calendar reads. AH-27 migrates the legacy product tools and removes global coercion. These are follow-ups to AH-04; they do not defer AH-09's typed mutation arguments or domain validation.
+
 ---
 
 ## 12. Authentication and Delegated Authorization
@@ -933,6 +943,8 @@ The companion backlog's task IDs remain the delivery references. The following s
 | AH-15, AH-17 | Persist actions before dispatch; reuse IDs on retry; reconstruct authorized execution context for background resumption |
 | AH-21 | Requires AH-03/AH-09's MCP execution contracts and AH-10's event infrastructure as well as AH-06; reconcile price, accepted status, occupied ranges, unique links, and crash recovery |
 | AH-25 | Real-stack, single-worker, stubbed-model E2E scenarios plus the integration cases in section 20.2 |
+| AH-26 | Validate calendar reads against each discovered MCP `inputSchema` while preserving JSON types and delegated identity |
+| AH-27 | Migrate product tools to the same validation path and remove global argument coercion |
 
 Documentation-path cleanup identified by the review is separate from this feature; do not restore moved root specs or change unrelated instructions as part of hiring-agent implementation.
 
