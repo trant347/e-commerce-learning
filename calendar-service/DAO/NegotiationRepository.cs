@@ -95,6 +95,33 @@ namespace calendar_service.Services.DAO
                 cancellationToken);
         }
 
+        public async Task<Negotiation?> TryUpdateStatusAsync(
+            string id, int expectedOfferVersion, string expectedStatus,
+            string newStatus, CancellationToken cancellationToken = default)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(expectedStatus);
+            ArgumentException.ThrowIfNullOrWhiteSpace(newStatus);
+            if (expectedOfferVersion < 1)
+                throw new ArgumentOutOfRangeException(nameof(expectedOfferVersion));
+            if (newStatus == expectedStatus)
+                throw new ArgumentException("The new status must differ from the expected status.", nameof(newStatus));
+            if (!ObjectId.TryParse(id, out _))
+                return null;
+
+            var filter = Builders<Negotiation>.Filter;
+            var match = filter.Eq(n => n.Id, id)
+                & filter.Eq(n => n.CurrentOfferVersion, expectedOfferVersion)
+                & filter.Eq(n => n.Status, expectedStatus);
+            var update = Builders<Negotiation>.Update
+                .Set(n => n.Status, newStatus)
+                .Set(n => n.UpdatedAt, DateTime.UtcNow);
+
+            return await _collection.FindOneAndUpdateAsync(
+                match, update,
+                new FindOneAndUpdateOptions<Negotiation> { ReturnDocument = ReturnDocument.After },
+                cancellationToken);
+        }
+
         public Task<List<Negotiation>> ListForRequesterAsync(
             string requesterUsername, CancellationToken cancellationToken = default)
         {
