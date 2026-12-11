@@ -59,6 +59,42 @@ namespace calendar_service.Services.DAO
             return await _collection.Find(n => n.Id == id).FirstOrDefaultAsync(cancellationToken);
         }
 
+        public async Task<Negotiation?> TryAppendOfferAsync(
+            string id, int expectedOfferVersion, string expectedStatus,
+            OfferRevision offer, string newStatus, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(offer);
+            ArgumentException.ThrowIfNullOrWhiteSpace(expectedStatus);
+            ArgumentException.ThrowIfNullOrWhiteSpace(newStatus);
+            ArgumentException.ThrowIfNullOrWhiteSpace(offer.OfferId);
+            if (expectedOfferVersion < 1)
+                throw new ArgumentOutOfRangeException(nameof(expectedOfferVersion));
+            if (offer.Version != (long)expectedOfferVersion + 1)
+                throw new ArgumentException("The offer must be the next sequential revision.", nameof(offer));
+            if (!ObjectId.TryParse(id, out _))
+                return null;
+
+            var filter = Builders<Negotiation>.Filter;
+            var match = filter.Eq(n => n.Id, id)
+                & filter.Eq(n => n.CurrentOfferVersion, expectedOfferVersion)
+                & filter.Eq(n => n.Status, expectedStatus)
+                & filter.Lt(n => n.CurrentOfferVersion, Negotiation.MaxOfferRevisions)
+                & filter.Size(n => n.Offers, expectedOfferVersion)
+                & filter.Not(filter.ElemMatch(n => n.Offers, revision => revision.OfferId == offer.OfferId));
+            var update = Builders<Negotiation>.Update
+                .Push(n => n.Offers, offer)
+                .Set(n => n.CurrentOfferId, offer.OfferId)
+                .Set(n => n.CurrentOfferVersion, offer.Version)
+                .Set(n => n.Status, newStatus)
+                .Set(n => n.ExpiresAt, offer.ExpiresAt)
+                .Set(n => n.UpdatedAt, DateTime.UtcNow);
+
+            return await _collection.FindOneAndUpdateAsync(
+                match, update,
+                new FindOneAndUpdateOptions<Negotiation> { ReturnDocument = ReturnDocument.After },
+                cancellationToken);
+        }
+
         public Task<List<Negotiation>> ListForRequesterAsync(
             string requesterUsername, CancellationToken cancellationToken = default)
         {

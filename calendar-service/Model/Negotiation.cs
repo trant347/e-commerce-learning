@@ -15,6 +15,8 @@ namespace calendar_service.Model
         public const string StatusExpired = "EXPIRED";
         public const string StatusCancelled = "CANCELLED";
 
+        public const int MaxOfferRevisions = 6;
+
         [BsonId]
         [BsonRepresentation(BsonType.ObjectId)]
         public string Id { get; init; } = ObjectId.GenerateNewId().ToString();

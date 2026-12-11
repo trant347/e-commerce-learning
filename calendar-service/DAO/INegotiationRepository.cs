@@ -6,6 +6,12 @@ namespace calendar_service.Services.DAO
     {
         Task CreateAsync(Negotiation negotiation, CancellationToken cancellationToken = default);
         Task<Negotiation?> GetByIdAsync(string id, CancellationToken cancellationToken = default);
+
+        /// <summary>Atomically appends the next revision, or returns null if the state, history, or offer cap no longer permits it.</summary>
+        Task<Negotiation?> TryAppendOfferAsync(
+            string id, int expectedOfferVersion, string expectedStatus,
+            OfferRevision offer, string newStatus, CancellationToken cancellationToken = default);
+
         Task<List<Negotiation>> ListForRequesterAsync(
             string requesterUsername, CancellationToken cancellationToken = default);
         Task<List<Negotiation>> ListForTaskMasterAsync(

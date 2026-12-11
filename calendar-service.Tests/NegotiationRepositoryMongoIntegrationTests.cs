@@ -263,6 +263,183 @@ namespace calendar_service.Tests
                 index => Assert.False(index.GetValue("unique", false).AsBoolean));
         }
 
+        [MongoNegotiationFact]
+        public async Task TryAppendOffer_PreservesHistoryThroughSixRevisionsAndRejectsSeventh()
+        {
+            var repository = Repository();
+            var current = await CreateAtVersionAsync(1);
+            for (var version = 2; version <= 6; version++)
+            {
+                var before = await RawAsync(current.Id);
+                var offer = NextOffer(current);
+                var status = offer.ProposedBy == OfferRevision.ProposedByTaskMaster
+                    ? Negotiation.StatusCountered : Negotiation.StatusOffered;
+                var startedAt = DateTime.UtcNow;
+
+                var updated = await repository.TryAppendOfferAsync(
+                    current.Id, current.CurrentOfferVersion, current.Status, offer, status);
+
+                Assert.NotNull(updated);
+                Assert.Equal(version, updated.CurrentOfferVersion);
+                Assert.Equal(offer.OfferId, updated.CurrentOfferId);
+                Assert.Equal(status, updated.Status);
+                Assert.Equal(offer.ExpiresAt, updated.ExpiresAt);
+                Assert.Equal(version, updated.Offers.Count);
+                Assert.Equal(offer, updated.Offers[^1]);
+                Assert.InRange(updated.UpdatedAt, startedAt.AddMilliseconds(-1), DateTime.UtcNow);
+
+                var expected = before.DeepClone().AsBsonDocument;
+                expected["Offers"].AsBsonArray.Add(offer.ToBsonDocument());
+                expected["CurrentOfferId"] = offer.OfferId;
+                expected["CurrentOfferVersion"] = version;
+                expected["Status"] = status;
+                expected["ExpiresAt"] = new BsonDateTime(offer.ExpiresAt);
+                expected["UpdatedAt"] = new BsonDateTime(updated.UpdatedAt);
+                Assert.Equal(expected, await RawAsync(current.Id));
+                current = updated;
+            }
+
+            var atCap = await RawAsync(current.Id);
+            Assert.Null(await repository.TryAppendOfferAsync(
+                current.Id, 6, current.Status, NextOffer(current), Negotiation.StatusOffered));
+            Assert.Equal(atCap, await RawAsync(current.Id));
+        }
+
+        [MongoNegotiationFact]
+        public async Task TryAppendOffer_CompetingRepositoriesOnlyOneWinsIncludingAtSixthRevision()
+        {
+            foreach (var initialVersion in new[] { 1, 5 })
+            {
+                var original = await CreateAtVersionAsync(initialVersion);
+                var firstRepository = Repository();
+                var secondRepository = Repository();
+                var firstOffer = NextOffer(original);
+                var secondOffer = firstOffer with
+                {
+                    OfferId = Guid.NewGuid().ToString(),
+                    RatePerHour = firstOffer.RatePerHour + 1m,
+                    Message = "Competing offer"
+                };
+                var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                async Task<Negotiation?> AppendAfterStartAsync(
+                    NegotiationRepository repository, OfferRevision offer)
+                {
+                    await start.Task;
+                    return await repository.TryAppendOfferAsync(
+                        original.Id, original.CurrentOfferVersion, original.Status,
+                        offer, Negotiation.StatusCountered);
+                }
+
+                var first = AppendAfterStartAsync(firstRepository, firstOffer);
+                var second = AppendAfterStartAsync(secondRepository, secondOffer);
+                start.SetResult();
+                var results = await Task.WhenAll(first, second);
+
+                var winner = Assert.IsType<Negotiation>(Assert.Single(results.Where(result => result is not null)));
+                Assert.Single(results.Where(result => result is null));
+                var stored = await secondRepository.GetByIdAsync(original.Id);
+                Assert.NotNull(stored);
+                Assert.Equal(initialVersion + 1, stored.CurrentOfferVersion);
+                Assert.Equal(initialVersion + 1, stored.Offers.Count);
+                Assert.Contains(stored.CurrentOfferId, new[] { firstOffer.OfferId, secondOffer.OfferId });
+                Assert.Equal(original.Offers.ToArray(), stored.Offers.Take(initialVersion).ToArray());
+                Assert.Equal(winner.ToBsonDocument(), stored.ToBsonDocument());
+            }
+        }
+
+        [MongoNegotiationFact]
+        public async Task TryAppendOffer_StaleStateOrRepeatedOfferIdLeavesDocumentUnchanged()
+        {
+            var current = await CreateAtVersionAsync(2);
+            var before = await RawAsync(current.Id);
+            var offer = NextOffer(current);
+            var repository = Repository();
+
+            Assert.Null(await repository.TryAppendOfferAsync(
+                current.Id, 1, current.Status, offer with { Version = 2 }, Negotiation.StatusOffered));
+            Assert.Null(await repository.TryAppendOfferAsync(
+                current.Id, 2, Negotiation.StatusOffered, offer, Negotiation.StatusOffered));
+            Assert.Null(await repository.TryAppendOfferAsync(
+                current.Id, 2, current.Status,
+                offer with { OfferId = current.Offers[0].OfferId }, Negotiation.StatusOffered));
+            Assert.Null(await repository.TryAppendOfferAsync(
+                ObjectId.GenerateNewId().ToString(), 2, current.Status, offer, Negotiation.StatusOffered));
+            Assert.Null(await repository.TryAppendOfferAsync(
+                "not-an-object-id", 2, current.Status, offer, Negotiation.StatusOffered));
+
+            Assert.Equal(before, await RawAsync(current.Id));
+        }
+
+        [MongoNegotiationFact]
+        public async Task TryAppendOffer_InvalidRevisionSequencesLeaveDocumentUnchanged()
+        {
+            var current = await CreateAtVersionAsync(1);
+            var before = await RawAsync(current.Id);
+            var offer = NextOffer(current);
+            var repository = Repository();
+            foreach (var invalidVersion in new[] { 0, 1, 3, int.MinValue })
+            {
+                await Assert.ThrowsAsync<ArgumentException>(() => repository.TryAppendOfferAsync(
+                    current.Id, 1, current.Status,
+                    offer with { Version = invalidVersion }, Negotiation.StatusCountered));
+            }
+            await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => repository.TryAppendOfferAsync(
+                current.Id, 0, current.Status, offer, Negotiation.StatusCountered));
+            await Assert.ThrowsAsync<ArgumentException>(() => repository.TryAppendOfferAsync(
+                current.Id, int.MaxValue, current.Status,
+                offer with { Version = int.MinValue }, Negotiation.StatusCountered));
+            await Assert.ThrowsAsync<ArgumentException>(() => repository.TryAppendOfferAsync(
+                current.Id, 1, current.Status, offer with { OfferId = "" }, Negotiation.StatusCountered));
+
+            Assert.Equal(before, await RawAsync(current.Id));
+        }
+
+        [MongoNegotiationFact]
+        public async Task TryAppendOffer_InconsistentHistoryCannotBypassCapOrSkipRevisions()
+        {
+            foreach (var (offerCount, expectedVersion) in new[] { (6, 5), (1, 2) })
+            {
+                var current = await CreateAtVersionAsync(offerCount);
+                await _database.GetCollection<Negotiation>("Negotiation").UpdateOneAsync(
+                    n => n.Id == current.Id,
+                    Builders<Negotiation>.Update.Set(n => n.CurrentOfferVersion, expectedVersion));
+                var before = await RawAsync(current.Id);
+                var offer = NextOffer(current) with { Version = expectedVersion + 1 };
+
+                Assert.Null(await Repository().TryAppendOfferAsync(
+                    current.Id, expectedVersion, current.Status, offer, Negotiation.StatusCountered));
+
+                Assert.Equal(before, await RawAsync(current.Id));
+            }
+        }
+
+        private async Task<Negotiation> CreateAtVersionAsync(int version)
+        {
+            var repository = Repository();
+            var current = InitialNegotiation();
+            await repository.CreateAsync(current);
+            while (current.CurrentOfferVersion < version)
+            {
+                var offer = NextOffer(current);
+                var status = offer.ProposedBy == OfferRevision.ProposedByTaskMaster
+                    ? Negotiation.StatusCountered : Negotiation.StatusOffered;
+                current = Assert.IsType<Negotiation>(await repository.TryAppendOfferAsync(
+                    current.Id, current.CurrentOfferVersion, current.Status, offer, status));
+            }
+            return current;
+        }
+
+        private static OfferRevision NextOffer(Negotiation current) => current.Offers[^1] with
+        {
+            OfferId = Guid.NewGuid().ToString(),
+            Version = current.CurrentOfferVersion + 1,
+            ProposedBy = current.Offers[^1].ProposedBy == OfferRevision.ProposedByRequester
+                ? OfferRevision.ProposedByTaskMaster : OfferRevision.ProposedByRequester,
+            RatePerHour = 79.99m + current.CurrentOfferVersion,
+            CreatedAt = current.CreatedAt.AddMinutes(current.CurrentOfferVersion),
+            ExpiresAt = current.ExpiresAt.AddHours(1)
+        };
+
         private NegotiationRepository Repository()
         {
             var database = new Mock<IMongoDBService>();
