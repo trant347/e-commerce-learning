@@ -75,6 +75,7 @@ jobs:
           --health-retries 10
     env:
       CALENDAR_REVIEW_TEST_MONGO: mongodb://127.0.0.1:27017
+      CALENDAR_NEGOTIATION_TEST_MONGO: mongodb://127.0.0.1:27017
     defaults:
       run:
         working-directory: calendar-service.Tests

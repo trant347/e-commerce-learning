@@ -48,6 +48,7 @@ builder.Services.AddMcpServer()
 builder.Services.AddOptions<KafkaProducerConfig>().Bind(builder.Configuration.GetSection("KafkaProducerConfig"));
 
 builder.Services.AddSingleton<IMongoDBService, MongoDBService>();
+builder.Services.AddSingleton<INegotiationRepository, NegotiationRepository>();
 builder.Services.AddSingleton<IBookingService, BookingService>();
 builder.Services.AddSingleton<IBookingReviewService, BookingReviewService>();
 builder.Services.AddSingleton<ISagaStateService, SagaStateService>();
