@@ -11,6 +11,27 @@ namespace calendar_service.Services.DAO
         public NegotiationRepository(IMongoDBService database)
         {
             _collection = database.GetCollection<Negotiation>("Negotiation");
+            EnsureIndexes();
+        }
+
+        private void EnsureIndexes()
+        {
+            var keys = Builders<Negotiation>.IndexKeys;
+            _collection.Indexes.CreateMany(new[]
+            {
+                new CreateIndexModel<Negotiation>(
+                    keys.Ascending(n => n.RequesterUsername)
+                        .Descending(n => n.CreatedAt).Descending(n => n.Id),
+                    new CreateIndexOptions { Name = "requester_createdat_desc" }),
+                new CreateIndexModel<Negotiation>(
+                    keys.Ascending(n => n.TaskMasterUsername)
+                        .Descending(n => n.CreatedAt).Descending(n => n.Id),
+                    new CreateIndexOptions { Name = "taskmaster_createdat_desc" }),
+                new CreateIndexModel<Negotiation>(
+                    keys.Ascending(n => n.Status)
+                        .Ascending(n => n.ExpiresAt).Ascending(n => n.Id),
+                    new CreateIndexOptions { Name = "status_expiresat" })
+            });
         }
 
         public Task CreateAsync(Negotiation negotiation, CancellationToken cancellationToken = default)
@@ -36,6 +57,43 @@ namespace calendar_service.Services.DAO
                 return null;
 
             return await _collection.Find(n => n.Id == id).FirstOrDefaultAsync(cancellationToken);
+        }
+
+        public Task<List<Negotiation>> ListForRequesterAsync(
+            string requesterUsername, CancellationToken cancellationToken = default)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(requesterUsername);
+            return _collection.Find(n => n.RequesterUsername == requesterUsername)
+                .SortByDescending(n => n.CreatedAt).ThenByDescending(n => n.Id)
+                .ToListAsync(cancellationToken);
+        }
+
+        public Task<List<Negotiation>> ListForTaskMasterAsync(
+            string taskMasterUsername, CancellationToken cancellationToken = default)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(taskMasterUsername);
+            return _collection.Find(n => n.TaskMasterUsername == taskMasterUsername)
+                .SortByDescending(n => n.CreatedAt).ThenByDescending(n => n.Id)
+                .ToListAsync(cancellationToken);
+        }
+
+        public Task<List<Negotiation>> FindDueForExpirationAsync(
+            DateTime cutoffUtc, CancellationToken cancellationToken = default)
+        {
+            var filter = Builders<Negotiation>.Filter;
+            var due = filter.In(n => n.Status, new[]
+                {
+                    Negotiation.StatusDraft,
+                    Negotiation.StatusAwaitingRequesterApproval,
+                    Negotiation.StatusOffered,
+                    Negotiation.StatusCountered,
+                    Negotiation.StatusAgreed
+                })
+                & filter.Lte(n => n.ExpiresAt, cutoffUtc);
+
+            return _collection.Find(due)
+                .SortBy(n => n.ExpiresAt).ThenBy(n => n.Id)
+                .ToListAsync(cancellationToken);
         }
     }
 }
