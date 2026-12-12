@@ -176,6 +176,232 @@ namespace calendar_service.Tests
         private static StartNegotiationRequest Request() =>
             new(TaskMasterId, Slot, 3, 42.50m, "USD", Slot.AddHours(-1));
 
+        private static readonly DateTime NewSlot = Slot.AddDays(1);
+
+        public static TheoryData<string, int, string, string, string, string> Proposals => new()
+        {
+            { Negotiation.StatusOffered, 1, Owner, nameof(NegotiationService.CounterOfferAsync), OfferRevision.ProposedByTaskMaster, Negotiation.StatusCountered },
+            { Negotiation.StatusCountered, 2, Requester, nameof(NegotiationService.ReviseOfferAsync), OfferRevision.ProposedByRequester, Negotiation.StatusOffered },
+            { Negotiation.StatusOffered, 5, Owner, nameof(NegotiationService.CounterOfferAsync), OfferRevision.ProposedByTaskMaster, Negotiation.StatusCountered }
+        };
+
+        [Theory]
+        [MemberData(nameof(Proposals))]
+        public async Task Propose_AppendsAttributedRevisionAfterFreshAvailabilityCheck(
+            string status, int version, string caller, string method, string proposedBy, string newStatus)
+        {
+            var negotiation = Open(status, version);
+            OfferRevision? appended = null;
+            var updated = new Negotiation();
+            _repository.Setup(r => r.TryAppendOfferAsync(
+                    negotiation.Id, version, status, It.IsAny<OfferRevision>(), newStatus, It.IsAny<CancellationToken>()))
+                .Callback<string, int, string, OfferRevision, string, CancellationToken>((_, _, _, offer, _, _) => appended = offer)
+                .ReturnsAsync(updated);
+
+            var result = await Propose(method, negotiation, caller, version, status, Proposal() with { Message = " Counter " });
+
+            Assert.Same(updated, result);
+            Assert.NotNull(appended);
+            Assert.NotEqual(negotiation.CurrentOfferId, appended.OfferId);
+            Assert.Equal(new OfferRevision
+            {
+                OfferId = appended.OfferId,
+                Version = version + 1,
+                ProposedBy = proposedBy,
+                SlotStart = NewSlot,
+                DurationHours = 4,
+                RatePerHour = 55.25m,
+                Currency = "USD",
+                Message = "Counter",
+                CreatedAt = Now,
+                ExpiresAt = NewSlot.AddHours(-2)
+            }, appended);
+            _bookings.Verify(b => b.GetOccupiedBookingsAsync(TaskMasterId, NewSlot, NewSlot.AddHours(4), It.IsAny<CancellationToken>()));
+        }
+
+        [Theory]
+        [InlineData(Negotiation.StatusOffered, Requester, nameof(NegotiationService.CounterOfferAsync))]
+        [InlineData(Negotiation.StatusCountered, Owner, nameof(NegotiationService.ReviseOfferAsync))]
+        [InlineData(Negotiation.StatusOffered, "mallory", nameof(NegotiationService.CounterOfferAsync))]
+        [InlineData(Negotiation.StatusCountered, "Alice", nameof(NegotiationService.ReviseOfferAsync))]
+        public async Task Propose_RejectsWrongSideAndOutsidersWithoutDisclosingState(string status, string caller, string method)
+        {
+            var negotiation = Open(status, 2);
+
+            var error = await AssertProposeError(NegotiationError.UnauthorizedParticipant,
+                () => Propose(method, negotiation, caller, 2, status, Proposal()));
+            Assert.Null(error.CurrentVersion);
+            Assert.Null(error.CurrentStatus);
+            AssertNotAppended();
+        }
+
+        [Theory]
+        [InlineData(1, Negotiation.StatusOffered)]
+        [InlineData(2, Negotiation.StatusCountered)]
+        public async Task Propose_RejectsStaleExpectedVersionOrStatusBeforeAvailability(int expectedVersion, string expectedStatus)
+        {
+            var negotiation = Open(Negotiation.StatusOffered, 2);
+
+            var error = await AssertProposeError(NegotiationError.StaleWrite,
+                () => Propose(nameof(NegotiationService.CounterOfferAsync), negotiation, Owner, expectedVersion, expectedStatus, Proposal()));
+            Assert.Equal((2, Negotiation.StatusOffered), (error.CurrentVersion, error.CurrentStatus));
+            _bookings.VerifyNoOtherCalls();
+            AssertNotAppended();
+        }
+
+        [Fact]
+        public async Task Propose_LostAtomicAppendRaceReturnsLatestStateToParticipant()
+        {
+            var negotiation = Open(Negotiation.StatusOffered, 1);
+            _repository.SetupSequence(r => r.GetByIdAsync(negotiation.Id, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(negotiation)
+                .ReturnsAsync(Open(Negotiation.StatusAgreed, 1));
+
+            var error = await AssertProposeError(NegotiationError.StaleWrite,
+                () => _service.CounterOfferAsync(negotiation.Id, Owner, 1, Negotiation.StatusOffered, Proposal()));
+
+            Assert.Equal((1, Negotiation.StatusAgreed), (error.CurrentVersion, error.CurrentStatus));
+        }
+
+        [Fact]
+        public async Task Propose_RejectsSeventhRevisionWithoutAppending()
+        {
+            var negotiation = Open(Negotiation.StatusCountered, Negotiation.MaxOfferRevisions);
+
+            await AssertProposeError(NegotiationError.OfferLimitReached, () => Propose(
+                nameof(NegotiationService.ReviseOfferAsync), negotiation, Requester,
+                Negotiation.MaxOfferRevisions, Negotiation.StatusCountered, Proposal()));
+            AssertNotAppended();
+        }
+
+        [Fact]
+        public async Task Propose_RejectsExpiredCurrentOffer()
+        {
+            var negotiation = Open(Negotiation.StatusOffered, 1, expiresAt: Now);
+
+            await AssertProposeError(NegotiationError.OfferExpired, () => Propose(
+                nameof(NegotiationService.CounterOfferAsync), negotiation, Owner, 1, Negotiation.StatusOffered, Proposal()));
+            AssertNotAppended();
+        }
+
+        [Theory]
+        [InlineData(Requester, nameof(NegotiationService.ReviseOfferAsync))]
+        [InlineData(Owner, nameof(NegotiationService.CounterOfferAsync))]
+        public async Task Propose_CannotReviseAgreedTerms(string caller, string method)
+        {
+            var negotiation = Open(Negotiation.StatusAgreed, 2);
+
+            await AssertProposeError(NegotiationError.InvalidTransition,
+                () => Propose(method, negotiation, caller, 2, Negotiation.StatusAgreed, Proposal()));
+            AssertNotAppended();
+        }
+
+        [Fact]
+        public async Task Propose_RejectsOccupiedSlotWithoutAppending()
+        {
+            var negotiation = Open(Negotiation.StatusOffered, 1);
+            _bookings.Setup(b => b.GetOccupiedBookingsAsync(
+                    TaskMasterId, NewSlot, NewSlot.AddHours(4), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(new List<Booking> { new() { Status = Booking.StatusInProgress } });
+
+            await AssertProposeError(NegotiationError.SlotUnavailable, () => Propose(
+                nameof(NegotiationService.CounterOfferAsync), negotiation, Owner, 1, Negotiation.StatusOffered, Proposal()));
+            AssertNotAppended();
+        }
+
+        [Fact]
+        public async Task Propose_CannotChangeTheNegotiationCurrency()
+        {
+            var negotiation = Open(Negotiation.StatusOffered, 1, currency: "EUR");
+
+            await AssertProposeError(NegotiationError.ValidationFailed, () => Propose(
+                nameof(NegotiationService.CounterOfferAsync), negotiation, Owner, 1, Negotiation.StatusOffered, Proposal()));
+            _bookings.VerifyNoOtherCalls();
+            AssertNotAppended();
+        }
+
+        public static TheoryData<ProposeOfferRequest> InvalidProposals => new()
+        {
+            Proposal() with { SlotStartUtc = DateTime.SpecifyKind(NewSlot, DateTimeKind.Unspecified) },
+            Proposal() with { SlotStartUtc = NewSlot.AddMinutes(15) },
+            Proposal() with { DurationHours = 0 },
+            Proposal() with { RatePerHour = -1m },
+            Proposal() with { Currency = "usd" },
+            Proposal() with { ExpiresAtUtc = NewSlot.AddHours(1) },
+            Proposal() with { Message = new string('x', NegotiationService.MaxMessageLength + 1) }
+        };
+
+        [Theory]
+        [MemberData(nameof(InvalidProposals))]
+        public async Task Propose_RejectsInvalidTermsBeforeLoading(ProposeOfferRequest request)
+        {
+            await AssertProposeError(NegotiationError.ValidationFailed,
+                () => _service.CounterOfferAsync("id", Owner, 1, Negotiation.StatusOffered, request));
+            _repository.VerifyNoOtherCalls();
+            _bookings.VerifyNoOtherCalls();
+        }
+
+        [Theory]
+        [InlineData(null, "")]
+        [InlineData(Owner, " ")]
+        public async Task Propose_RequiresTrustedCallerAndExpectedStatus(string? caller, string expectedStatus)
+        {
+            await Assert.ThrowsAsync<NegotiationDomainException>(
+                () => _service.CounterOfferAsync("id", caller, 1, expectedStatus, Proposal()));
+            _repository.VerifyNoOtherCalls();
+        }
+
+        private Task<Negotiation> Propose(
+            string method, Negotiation negotiation, string caller, int version, string status, ProposeOfferRequest request)
+        {
+            _repository.Setup(r => r.GetByIdAsync(negotiation.Id, It.IsAny<CancellationToken>())).ReturnsAsync(negotiation);
+            return method == nameof(NegotiationService.CounterOfferAsync)
+                ? _service.CounterOfferAsync(negotiation.Id, caller, version, status, request)
+                : _service.ReviseOfferAsync(negotiation.Id, caller, version, status, request);
+        }
+
+        private static ProposeOfferRequest Proposal() =>
+            new(NewSlot, 4, 55.25m, "USD", NewSlot.AddHours(-2));
+
+        private static Negotiation Open(string status, int version, DateTime? expiresAt = null, string currency = "USD")
+        {
+            var offers = Enumerable.Range(1, version).Select(v => new OfferRevision
+            {
+                OfferId = $"offer-{v}",
+                Version = v,
+                ProposedBy = v % 2 == 1 ? OfferRevision.ProposedByRequester : OfferRevision.ProposedByTaskMaster,
+                SlotStart = Slot,
+                DurationHours = 3,
+                RatePerHour = 40m + v,
+                Currency = currency,
+                CreatedAt = Now.AddHours(-v),
+                ExpiresAt = expiresAt ?? Slot.AddHours(-1)
+            }).ToArray();
+            return new Negotiation
+            {
+                RequesterUsername = Requester,
+                TaskMasterUsername = Owner,
+                TaskMasterId = TaskMasterId,
+                Status = status,
+                CurrentOfferVersion = version,
+                CurrentOfferId = offers[^1].OfferId,
+                Offers = offers,
+                ExpiresAt = offers[^1].ExpiresAt
+            };
+        }
+
+        private void AssertNotAppended() =>
+            _repository.Verify(r => r.TryAppendOfferAsync(
+                It.IsAny<string>(), It.IsAny<int>(), It.IsAny<string>(), It.IsAny<OfferRevision>(),
+                It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+
+        private static async Task<NegotiationDomainException> AssertProposeError(NegotiationError expected, Func<Task> action)
+        {
+            var error = await Assert.ThrowsAsync<NegotiationDomainException>(action);
+            Assert.Equal(expected, error.Error);
+            return error;
+        }
+
         private static Negotiation Existing() => new()
         {
             RequesterUsername = Requester,

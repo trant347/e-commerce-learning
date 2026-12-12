@@ -443,6 +443,14 @@ approval for `SendOffer` because the delegated agent acts as the requester.
 AH-09 must require an approval-bound scope or claim for sending; requester
 identity alone is not approval evidence.
 
+The TaskMaster counters an `OFFERED` negotiation and the requester revises a
+`COUNTERED` one. Each proposal uses the caller's trusted identity and expected
+offer version and status, revalidates the same structured terms as the initial
+offer (the currency cannot change), and re-checks occupied bookings for the
+proposed slot without reserving it. Success atomically appends the next revision
+attributed to the proposing party and keeps earlier revisions unchanged. A lost
+append race returns `StaleWrite` with the latest version and status.
+
 ---
 
 ## 10. Negotiation Data Model

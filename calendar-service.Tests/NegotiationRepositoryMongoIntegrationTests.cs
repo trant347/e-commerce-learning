@@ -1,5 +1,9 @@
 using calendar_service.Model;
+using calendar_service.Services;
+using calendar_service.Services.Clients;
+using calendar_service.Services.Contracts;
 using calendar_service.Services.DAO;
+using calendar_service.Services.Implementation;
 using MongoDB.Bson;
 using MongoDB.Driver;
 using Moq;
@@ -348,6 +352,54 @@ namespace calendar_service.Tests
         }
 
         [MongoNegotiationFact]
+        public async Task CounterOffer_CompetingServiceInstancesOnlyOneAppendsAndLoserSeesLatestState()
+        {
+            var original = InitialNegotiation();
+            await Repository().CreateAsync(original);
+            var slot = new DateTime(2026, 12, 12, 9, 0, 0, DateTimeKind.Utc);
+            var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            async Task<object> CounterAfterStartAsync(decimal rate)
+            {
+                var bookings = new Mock<IBookingService>();
+                bookings.Setup(b => b.GetOccupiedBookingsAsync(
+                        It.IsAny<string>(), It.IsAny<DateTime>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
+                    .ReturnsAsync(new List<Booking>());
+                var service = new NegotiationService(
+                    Repository(), Mock.Of<ITaskMasterApiClient>(), bookings.Object,
+                    new FixedClock(original.CreatedAt.AddHours(1)));
+                await start.Task;
+                try
+                {
+                    return await service.CounterOfferAsync(
+                        original.Id, original.TaskMasterUsername, 1, Negotiation.StatusOffered,
+                        new ProposeOfferRequest(slot, 2, rate, "USD", slot.AddDays(-1)));
+                }
+                catch (NegotiationDomainException ex)
+                {
+                    return ex;
+                }
+            }
+
+            var first = CounterAfterStartAsync(50m);
+            var second = CounterAfterStartAsync(60m);
+            start.SetResult();
+            var results = await Task.WhenAll(first, second);
+
+            var winner = Assert.Single(results.OfType<Negotiation>());
+            var loser = Assert.Single(results.OfType<NegotiationDomainException>());
+            Assert.Equal(NegotiationError.StaleWrite, loser.Error);
+            Assert.Equal((2, Negotiation.StatusCountered), (loser.CurrentVersion, loser.CurrentStatus));
+
+            var stored = await Repository().GetByIdAsync(original.Id);
+            Assert.NotNull(stored);
+            Assert.Equal(winner.ToBsonDocument(), stored.ToBsonDocument());
+            Assert.Equal(2, stored.Offers.Count);
+            Assert.Equal(original.Offers[0], stored.Offers[0]);
+            Assert.Equal(OfferRevision.ProposedByTaskMaster, stored.Offers[1].ProposedBy);
+        }
+
+        [MongoNegotiationFact]
         public async Task TryAppendOffer_StaleStateOrRepeatedOfferIdLeavesDocumentUnchanged()
         {
             var current = await CreateAtVersionAsync(2);
@@ -585,6 +637,11 @@ namespace calendar_service.Tests
             CreatedAt = current.CreatedAt.AddMinutes(current.CurrentOfferVersion),
             ExpiresAt = current.ExpiresAt.AddHours(1)
         };
+
+        private sealed class FixedClock(DateTime utcNow) : TimeProvider
+        {
+            public override DateTimeOffset GetUtcNow() => new(utcNow);
+        }
 
         private NegotiationRepository Repository()
         {

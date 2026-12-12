@@ -93,26 +93,102 @@ namespace calendar_service.Services.Implementation
             string? callerUsername, CancellationToken cancellationToken = default) =>
             repository.ListForTaskMasterAsync(RequireCaller(callerUsername), cancellationToken);
 
+        public Task<Negotiation> ReviseOfferAsync(
+            string id, string? callerUsername, int expectedOfferVersion, string expectedStatus,
+            ProposeOfferRequest request, CancellationToken cancellationToken = default) =>
+            ProposeAsync(id, callerUsername, expectedOfferVersion, expectedStatus, request,
+                NegotiationAction.ReviseOffer, OfferRevision.ProposedByRequester, cancellationToken);
+
+        public Task<Negotiation> CounterOfferAsync(
+            string id, string? callerUsername, int expectedOfferVersion, string expectedStatus,
+            ProposeOfferRequest request, CancellationToken cancellationToken = default) =>
+            ProposeAsync(id, callerUsername, expectedOfferVersion, expectedStatus, request,
+                NegotiationAction.CounterOffer, OfferRevision.ProposedByTaskMaster, cancellationToken);
+
+        private async Task<Negotiation> ProposeAsync(
+            string id, string? callerUsername, int expectedOfferVersion, string expectedStatus,
+            ProposeOfferRequest request, NegotiationAction action, string proposedBy,
+            CancellationToken cancellationToken)
+        {
+            var caller = RequireCaller(callerUsername);
+            ArgumentNullException.ThrowIfNull(request);
+            if (string.IsNullOrWhiteSpace(expectedStatus))
+                throw Invalid("The expected negotiation status is required.");
+            var now = timeProvider.GetUtcNow().UtcDateTime;
+            var message = ValidateTerms(
+                request.SlotStartUtc, request.DurationHours, request.RatePerHour, request.Currency,
+                request.ExpiresAtUtc, request.Message, now);
+
+            var negotiation = await repository.GetByIdAsync(id, cancellationToken)
+                ?? throw new NegotiationDomainException(NegotiationError.NotFound, "Negotiation could not be found.");
+            var transition = NegotiationTransitionRules.Evaluate(
+                negotiation, action, caller, expectedOfferVersion, expectedStatus, now);
+
+            var current = negotiation.Offers.FirstOrDefault(o => o.OfferId == negotiation.CurrentOfferId)
+                ?? throw new InvalidOperationException($"Negotiation '{negotiation.Id}' has no current offer.");
+            if (!string.Equals(request.Currency, current.Currency, StringComparison.Ordinal))
+                throw Invalid("A revision cannot change the negotiation currency.");
+
+            // Pending direct bookings and other open negotiations do not occupy the slot.
+            var occupied = await bookings.GetOccupiedBookingsAsync(
+                negotiation.TaskMasterId, request.SlotStartUtc, request.SlotStartUtc.AddHours(request.DurationHours),
+                cancellationToken);
+            transition.EnsureSlotAvailable(occupied.Count == 0);
+
+            var offer = new OfferRevision
+            {
+                OfferId = Guid.NewGuid().ToString(),
+                Version = expectedOfferVersion + 1,
+                ProposedBy = proposedBy,
+                SlotStart = request.SlotStartUtc,
+                DurationHours = request.DurationHours,
+                RatePerHour = request.RatePerHour,
+                Currency = request.Currency,
+                Message = message,
+                CreatedAt = now,
+                ExpiresAt = request.ExpiresAtUtc
+            };
+            var updated = await repository.TryAppendOfferAsync(
+                negotiation.Id, expectedOfferVersion, expectedStatus, offer, transition.NewStatus, cancellationToken);
+            if (updated is not null)
+                return updated;
+
+            // Lost an atomic race; participants are immutable, so the caller may see the winning state.
+            var latest = await repository.GetByIdAsync(negotiation.Id, cancellationToken)
+                ?? throw new NegotiationDomainException(NegotiationError.NotFound, "Negotiation could not be found.");
+            throw new NegotiationDomainException(NegotiationError.StaleWrite,
+                "The negotiation changed before this offer was saved.", latest.CurrentOfferVersion, latest.Status);
+        }
+
         private static string? Validate(StartNegotiationRequest request, DateTime now)
         {
             if (string.IsNullOrWhiteSpace(request.TaskMasterId) || request.TaskMasterId != request.TaskMasterId.Trim())
                 throw Invalid("A valid TaskMaster ID is required.");
-            if (request.SlotStartUtc.Kind != DateTimeKind.Utc || request.ExpiresAtUtc.Kind != DateTimeKind.Utc)
+            return ValidateTerms(
+                request.SlotStartUtc, request.DurationHours, request.RatePerHour, request.Currency,
+                request.ExpiresAtUtc, request.Message, now);
+        }
+
+        private static string? ValidateTerms(
+            DateTime slotStartUtc, int durationHours, decimal ratePerHour, string? currency,
+            DateTime expiresAtUtc, string? requestMessage, DateTime now)
+        {
+            if (slotStartUtc.Kind != DateTimeKind.Utc || expiresAtUtc.Kind != DateTimeKind.Utc)
                 throw Invalid("Slot start and expiration must be UTC times.");
-            if (request.SlotStartUtc.Ticks % TimeSpan.TicksPerHour != 0)
+            if (slotStartUtc.Ticks % TimeSpan.TicksPerHour != 0)
                 throw Invalid("Slot start must be on the hour.");
-            if (request.SlotStartUtc <= now)
+            if (slotStartUtc <= now)
                 throw Invalid("Slot must be in the future.");
-            if (request.DurationHours < 1 || request.DurationHours > Booking.MaxDurationHours)
+            if (durationHours < 1 || durationHours > Booking.MaxDurationHours)
                 throw Invalid($"Duration must be between 1 and {Booking.MaxDurationHours} hours.");
-            if (request.RatePerHour <= 0 || decimal.Round(request.RatePerHour, 2) != request.RatePerHour)
+            if (ratePerHour <= 0 || decimal.Round(ratePerHour, 2) != ratePerHour)
                 throw Invalid("Rate per hour must be positive with at most two decimal places.");
-            if (request.Currency is null || !SupportedCurrencies.Contains(request.Currency))
+            if (currency is null || !SupportedCurrencies.Contains(currency))
                 throw Invalid("Currency must be a supported uppercase three-letter code.");
-            if (request.ExpiresAtUtc <= now || request.ExpiresAtUtc > request.SlotStartUtc)
+            if (expiresAtUtc <= now || expiresAtUtc > slotStartUtc)
                 throw Invalid("Offer expiration must be in the future and no later than the slot start.");
 
-            var message = string.IsNullOrWhiteSpace(request.Message) ? null : request.Message.Trim();
+            var message = string.IsNullOrWhiteSpace(requestMessage) ? null : requestMessage.Trim();
             if (message?.Length > MaxMessageLength)
                 throw Invalid($"Message must be at most {MaxMessageLength} characters.");
             return message;
