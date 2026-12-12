@@ -430,7 +430,15 @@ but neither value is disclosed to outsiders. Participant usernames use exact
 ordinal matching. A seventh revision fails with `OfferLimitReached`.
 
 Draft creation, approval verification, and conversion to `BOOKING_CREATED` are
-outside this transition policy. Calendar-service currently cannot verify human
+outside this transition policy. Starting a negotiation creates only a `DRAFT`
+whose revision 1 is proposed by the trusted authenticated requester; the
+TaskMaster owner comes from product-service, never from request input, and
+self-negotiation is rejected. Initial terms require an on-the-hour future UTC
+slot, 1-24 hours, a positive two-decimal rate, `USD`, an optional message of at
+most 1,000 characters, and a future UTC expiration no later than the slot start.
+Creation rejects slots occupied by accepted, in-progress, implemented, or
+completed bookings, but pending bookings and other negotiations do not block it
+and nothing is reserved. Reads require an exact requester or TaskMaster match. Calendar-service currently cannot verify human
 approval for `SendOffer` because the delegated agent acts as the requester.
 AH-09 must require an approval-bound scope or claim for sending; requester
 identity alone is not approval evidence.

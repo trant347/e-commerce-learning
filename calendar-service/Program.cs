@@ -49,6 +49,9 @@ builder.Services.AddOptions<KafkaProducerConfig>().Bind(builder.Configuration.Ge
 
 builder.Services.AddSingleton<IMongoDBService, MongoDBService>();
 builder.Services.AddSingleton<INegotiationRepository, NegotiationRepository>();
+builder.Services.AddSingleton(TimeProvider.System);
+// Scoped so the typed TaskMaster HttpClient is not captured by a singleton.
+builder.Services.AddScoped<INegotiationService, NegotiationService>();
 builder.Services.AddSingleton<IBookingService, BookingService>();
 builder.Services.AddSingleton<IBookingReviewService, BookingReviewService>();
 builder.Services.AddSingleton<ISagaStateService, SagaStateService>();
