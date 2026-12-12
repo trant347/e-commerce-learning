@@ -245,11 +245,17 @@ answers. The old REST client and `get_bookings` registration are removed.
 - Enforce the state machine and participant authorization.
 - Validate TaskMaster ownership, availability, duration, currency, rate, and
   offer expiration.
-- Apply optimistic concurrency using the expected offer version.
+- Apply optimistic concurrency using the client's expected offer version and
+  status, including status-only transitions.
 - Re-check availability on proposals and agreement acceptance without reserving
   slots. Loss of availability must not prevent decline/cancellation.
 - Preserve direct-booking duplicate-request rules and allow open negotiations
   alongside direct pending bookings. Never silently revise agreed terms.
+- AH-06.4 must atomically set `OFFERED` and a fresh future `ExpiresAt` when
+  sending an approved draft, guarded by the client's expected version/status.
+  Honor the policy's `ResetsExpiration` flag: draft expiry must not block sending,
+  and immutable revision history must not be rewritten. Other expired actions,
+  including decline/cancel, fail with `OfferExpired` pending system expiration.
 
 **Acceptance criteria**
 
@@ -320,6 +326,10 @@ answers. The old REST client and `get_bookings` registration are removed.
   `decline_counteroffer`, and `cancel_negotiation`.
 - Require delegated identity, appropriate scopes, expected versions, and stable
   action IDs for mutations via AH-02's trusted metadata, never model arguments.
+- Require an approval-bound scope or claim for sending an approved offer.
+  Calendar-service cannot currently distinguish human approval from the
+  delegated agent acting as the requester; requester identity alone is not
+  sufficient approval evidence. Approval verification is deferred from AH-06.1.
 - Preserve JSON types across `IToolDefinition`, `ToolRegistry`, and
   `McpRemoteTool`, binding hiring parameters to explicit domain DTOs.
 - Validate bounded decimals, integer versions/durations, explicit-timezone dates

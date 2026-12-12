@@ -31,11 +31,13 @@ namespace calendar_service.Tests
         {
             var negotiation = InState(status);
 
-            var transition = NegotiationTransitionRules.Evaluate(negotiation, action, $" {actor.ToUpperInvariant()} ", 2, Now);
+            var transition = NegotiationTransitionRules.Evaluate(negotiation, action, actor, 2, status, Now);
 
-            Assert.Equal(new NegotiationTransition(nextStatus, appendsOffer, checksAvailability), transition);
+            Assert.Equal(new NegotiationTransition(nextStatus, appendsOffer, checksAvailability,
+                ResetsExpiration: action == SendOffer), transition);
             Assert.Equal(NegotiationError.UnauthorizedParticipant, Assert.Throws<NegotiationDomainException>(
-                () => NegotiationTransitionRules.Evaluate(negotiation, action, actor == Requester ? TaskMaster : Requester, 2, Now)).Error);
+                () => NegotiationTransitionRules.Evaluate(negotiation, action,
+                    actor == Requester ? TaskMaster : Requester, 2, status, Now)).Error);
         }
 
         [Theory]
@@ -50,11 +52,11 @@ namespace calendar_service.Tests
             foreach (var action in Enum.GetValues<NegotiationAction>())
             {
                 Assert.Equal(NegotiationError.InvalidTransition, Assert.Throws<NegotiationDomainException>(
-                    () => NegotiationTransitionRules.Evaluate(negotiation, action, Requester, 2, Now)).Error);
+                    () => NegotiationTransitionRules.Evaluate(negotiation, action, Requester, 2, status, Now)).Error);
             }
 
             Assert.Equal(NegotiationError.InvalidTransition, Assert.Throws<NegotiationDomainException>(
-                () => NegotiationTransitionRules.EvaluateExpiration(negotiation, 2, Now)).Error);
+                () => NegotiationTransitionRules.EvaluateExpiration(negotiation, 2, status, Now)).Error);
         }
 
         [Theory]
@@ -68,9 +70,9 @@ namespace calendar_service.Tests
             var negotiation = InState(status, expiresAt: Now);
 
             Assert.Equal(NegotiationError.InvalidTransition, Assert.Throws<NegotiationDomainException>(
-                () => NegotiationTransitionRules.EvaluateExpiration(negotiation, 2, Now.AddTicks(-1))).Error);
+                () => NegotiationTransitionRules.EvaluateExpiration(negotiation, 2, status, Now.AddTicks(-1))).Error);
             Assert.Equal(new NegotiationTransition(StatusExpired),
-                NegotiationTransitionRules.EvaluateExpiration(negotiation, 2, Now));
+                NegotiationTransitionRules.EvaluateExpiration(negotiation, 2, status, Now));
         }
 
         [Fact]
@@ -81,26 +83,28 @@ namespace calendar_service.Tests
             foreach (var action in new[] { ReviseOffer, CounterOffer, Accept, Decline })
             {
                 Assert.Equal(NegotiationError.InvalidTransition, Assert.Throws<NegotiationDomainException>(
-                    () => NegotiationTransitionRules.Evaluate(agreement, action, Requester, 2, Now)).Error);
+                    () => NegotiationTransitionRules.Evaluate(agreement, action, Requester, 2, StatusAgreed, Now)).Error);
             }
         }
 
         [Fact]
-        public void VersionErrorsDoNotDiscloseCurrentVersionToOutsiders()
+        public void StaleStateErrorsDoNotDiscloseCurrentStateToOutsiders()
         {
             var negotiation = InState(StatusOffered);
 
             var outsider = Assert.Throws<NegotiationDomainException>(
-                () => NegotiationTransitionRules.Evaluate(negotiation, Accept, "mallory", 1, Now));
+                () => NegotiationTransitionRules.Evaluate(negotiation, Accept, "mallory", 1, StatusCountered, Now));
             Assert.Equal(NegotiationError.UnauthorizedParticipant, outsider.Error);
             Assert.Null(outsider.CurrentVersion);
+            Assert.Null(outsider.CurrentStatus);
 
             var stale = Assert.Throws<NegotiationDomainException>(
-                () => NegotiationTransitionRules.Evaluate(negotiation, Accept, TaskMaster, 1, Now));
+                () => NegotiationTransitionRules.Evaluate(negotiation, Accept, TaskMaster, 1, StatusOffered, Now));
             Assert.Equal(NegotiationError.StaleWrite, stale.Error);
             Assert.Equal(2, stale.CurrentVersion);
+            Assert.Equal(StatusOffered, stale.CurrentStatus);
             Assert.Equal(NegotiationError.ValidationFailed, Assert.Throws<NegotiationDomainException>(
-                () => NegotiationTransitionRules.Evaluate(negotiation, Accept, TaskMaster, 0, Now)).Error);
+                () => NegotiationTransitionRules.Evaluate(negotiation, Accept, TaskMaster, 0, StatusOffered, Now)).Error);
         }
 
         [Fact]
@@ -108,31 +112,121 @@ namespace calendar_service.Tests
         {
             var negotiation = InState(StatusCountered, version: MaxOfferRevisions);
 
-            Assert.Equal(NegotiationError.ValidationFailed, Assert.Throws<NegotiationDomainException>(
-                () => NegotiationTransitionRules.Evaluate(negotiation, ReviseOffer, Requester, MaxOfferRevisions, Now)).Error);
+            Assert.Equal(NegotiationError.OfferLimitReached, Assert.Throws<NegotiationDomainException>(
+                () => NegotiationTransitionRules.Evaluate(negotiation, ReviseOffer, Requester,
+                    MaxOfferRevisions, StatusCountered, Now)).Error);
             Assert.Equal(StatusAgreed,
-                NegotiationTransitionRules.Evaluate(negotiation, Accept, Requester, MaxOfferRevisions, Now).NewStatus);
+                NegotiationTransitionRules.Evaluate(negotiation, Accept, Requester,
+                    MaxOfferRevisions, StatusCountered, Now).NewStatus);
         }
 
         [Fact]
-        public void ExpiryAndSlotLossDoNotPreventDeclineOrCancellation()
+        public void SlotLossDoesNotPreventDeclineOrCancellation()
         {
-            var expiredOffer = InState(StatusOffered, expiresAt: Now);
             var currentOffer = InState(StatusOffered);
 
-            Assert.Equal(NegotiationError.InvalidTransition, Assert.Throws<NegotiationDomainException>(
-                () => NegotiationTransitionRules.Evaluate(expiredOffer, Accept, TaskMaster, 2, Now)).Error);
-            var acceptance = NegotiationTransitionRules.Evaluate(currentOffer, Accept, TaskMaster, 2, Now);
+            var acceptance = NegotiationTransitionRules.Evaluate(currentOffer, Accept, TaskMaster, 2, StatusOffered, Now);
             Assert.Equal(NegotiationError.SlotUnavailable,
                 Assert.Throws<NegotiationDomainException>(() => acceptance.EnsureSlotAvailable(false)).Error);
             acceptance.EnsureSlotAvailable(true);
 
-            var decline = NegotiationTransitionRules.Evaluate(expiredOffer, Decline, TaskMaster, 2, Now);
+            var decline = NegotiationTransitionRules.Evaluate(currentOffer, Decline, TaskMaster, 2, StatusOffered, Now);
             decline.EnsureSlotAvailable(false);
             Assert.Equal(StatusDeclined, decline.NewStatus);
-            var cancel = NegotiationTransitionRules.Evaluate(expiredOffer, Cancel, Requester, 2, Now);
+            var cancel = NegotiationTransitionRules.Evaluate(currentOffer, Cancel, Requester, 2, StatusOffered, Now);
             cancel.EnsureSlotAvailable(false);
             Assert.Equal(StatusCancelled, cancel.NewStatus);
+        }
+
+        [Fact]
+        public void CancelRejectsTheClientsOfferedStatusAfterAcceptanceAtTheSameVersion()
+        {
+            var agreement = InState(StatusAgreed);
+
+            var error = Assert.Throws<NegotiationDomainException>(() =>
+                NegotiationTransitionRules.Evaluate(agreement, Cancel, Requester, 2, StatusOffered, Now));
+
+            Assert.Equal(NegotiationError.StaleWrite, error.Error);
+            Assert.Equal(2, error.CurrentVersion);
+            Assert.Equal(StatusAgreed, error.CurrentStatus);
+            Assert.Equal(StatusCancelled,
+                NegotiationTransitionRules.Evaluate(agreement, Cancel, Requester, 2, StatusAgreed, Now).NewStatus);
+        }
+
+        [Theory]
+        [InlineData(1, StatusAgreed)]
+        [InlineData(2, StatusOffered)]
+        [InlineData(1, StatusOffered)]
+        public void ExpirationRejectsEitherStaleVersionOrStatus(int expectedVersion, string expectedStatus)
+        {
+            var agreement = InState(StatusAgreed, expiresAt: Now);
+
+            var error = Assert.Throws<NegotiationDomainException>(() =>
+                NegotiationTransitionRules.EvaluateExpiration(agreement, expectedVersion, expectedStatus, Now));
+
+            Assert.Equal(NegotiationError.StaleWrite, error.Error);
+            Assert.Equal(2, error.CurrentVersion);
+            Assert.Equal(StatusAgreed, error.CurrentStatus);
+        }
+
+        [Theory]
+        [InlineData("Alice", Cancel)]
+        [InlineData(" alice", Cancel)]
+        [InlineData("alice ", Cancel)]
+        [InlineData("Bob", Accept)]
+        [InlineData(" bob ", Accept)]
+        [InlineData("", Accept)]
+        [InlineData(null, Accept)]
+        public void ParticipantNamesMustMatchExactly(string? caller, NegotiationAction action)
+        {
+            var error = Assert.Throws<NegotiationDomainException>(() =>
+                NegotiationTransitionRules.Evaluate(InState(StatusOffered), action, caller, 2, StatusOffered, Now));
+
+            Assert.Equal(NegotiationError.UnauthorizedParticipant, error.Error);
+            Assert.Null(error.CurrentVersion);
+            Assert.Null(error.CurrentStatus);
+        }
+
+        [Theory]
+        [InlineData(StatusOffered, Accept, TaskMaster)]
+        [InlineData(StatusCountered, Accept, Requester)]
+        [InlineData(StatusOffered, CounterOffer, TaskMaster)]
+        [InlineData(StatusCountered, ReviseOffer, Requester)]
+        [InlineData(StatusOffered, Decline, TaskMaster)]
+        [InlineData(StatusCountered, Decline, Requester)]
+        [InlineData(StatusOffered, Cancel, Requester)]
+        [InlineData(StatusCountered, Cancel, Requester)]
+        [InlineData(StatusAgreed, Cancel, Requester)]
+        [InlineData(StatusDraft, Cancel, Requester)]
+        [InlineData(StatusAwaitingRequesterApproval, Cancel, Requester)]
+        [InlineData(StatusDraft, RequestApproval, Requester)]
+        public void ExpiredNegotiationsRejectParticipantActions(string status, NegotiationAction action, string caller)
+        {
+            foreach (var expiry in new[] { Now, Now.AddTicks(-1) })
+            {
+                var error = Assert.Throws<NegotiationDomainException>(() =>
+                    NegotiationTransitionRules.Evaluate(InState(status, expiresAt: expiry), action, caller, 2, status, Now));
+
+                Assert.Equal(NegotiationError.OfferExpired, error.Error);
+            }
+        }
+
+        [Theory]
+        [InlineData(-1)]
+        [InlineData(0)]
+        [InlineData(1)]
+        public void SendingAnApprovedDraftRequiresANewExpirationRegardlessOfDraftExpiry(int expiryOffsetHours)
+        {
+            var negotiation = InState(StatusAwaitingRequesterApproval, expiresAt: Now.AddHours(expiryOffsetHours));
+
+            var transition = NegotiationTransitionRules.Evaluate(
+                negotiation, SendOffer, Requester, 2, StatusAwaitingRequesterApproval, Now);
+
+            Assert.Equal(StatusOffered, transition.NewStatus);
+            Assert.True(transition.ResetsExpiration);
+            Assert.True(transition.RequiresAvailabilityCheck);
+            Assert.False(transition.AppendsOffer);
+            Assert.Equal(Now.AddHours(expiryOffsetHours), negotiation.ExpiresAt);
         }
 
         private static Negotiation InState(string status, int version = 2, DateTime? expiresAt = null) =>

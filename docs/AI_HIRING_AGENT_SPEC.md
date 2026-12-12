@@ -413,11 +413,27 @@ The calendar domain applies the following action rules to persisted negotiations
 
 Only counter and revise append a revision. Sending, countering, revising, and
 accepting require a fresh availability check; decline and cancellation do not.
-An elapsed expiry blocks progress but not decline or cancellation while the
-negotiation is still open. The expected revision is checked by the policy;
-callers must also condition writes on the observed status and version so races
-cannot overwrite a newer state. Draft creation, approval verification, and
-conversion to `BOOKING_CREATED` are outside this transition policy.
+At or after expiry, otherwise valid participant actions, including decline and
+cancellation, fail with `OfferExpired`; the calendar system can then mark the
+negotiation `EXPIRED`. The sole exception is sending an approved draft from
+`AWAITING_REQUESTER_APPROVAL`: draft expiry does not block sending. The returned
+`ResetsExpiration` flag requires the application service to assign a fresh future
+`ExpiresAt` atomically with `OFFERED`, without rewriting immutable offer history.
+AH-06.4 must add this repository write; the current status-only write is not
+sufficient for sending.
+
+The policy checks both the client's expected revision and expected status.
+Callers must also condition writes on that same client-provided pair so races
+cannot overwrite a newer state, including status-only changes at the same
+revision. `StaleWrite` includes current version and status for participants,
+but neither value is disclosed to outsiders. Participant usernames use exact
+ordinal matching. A seventh revision fails with `OfferLimitReached`.
+
+Draft creation, approval verification, and conversion to `BOOKING_CREATED` are
+outside this transition policy. Calendar-service currently cannot verify human
+approval for `SendOffer` because the delegated agent acts as the requester.
+AH-09 must require an approval-bound scope or claim for sending; requester
+identity alone is not approval evidence.
 
 ---
 
