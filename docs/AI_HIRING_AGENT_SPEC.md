@@ -400,6 +400,25 @@ OFFERED <-------------------+
 
 `BOOKING_CREATED`, `DECLINED`, `EXPIRED`, and `CANCELLED` are terminal.
 
+The calendar domain applies the following action rules to persisted negotiations:
+
+| Current state | Actor | Action and next state |
+|---|---|---|
+| `DRAFT` | Requester | Request approval → `AWAITING_REQUESTER_APPROVAL` |
+| `AWAITING_REQUESTER_APPROVAL` | Requester | Send approved offer → `OFFERED` |
+| `OFFERED` | TaskMaster | Counter → `COUNTERED`; accept → `AGREED`; decline → `DECLINED` |
+| `COUNTERED` | Requester | Revise → `OFFERED`; accept → `AGREED`; decline → `DECLINED` |
+| Any non-terminal state | Requester | Cancel → `CANCELLED` |
+| Any non-terminal state at or after its expiry | Calendar system | Expire → `EXPIRED` |
+
+Only counter and revise append a revision. Sending, countering, revising, and
+accepting require a fresh availability check; decline and cancellation do not.
+An elapsed expiry blocks progress but not decline or cancellation while the
+negotiation is still open. The expected revision is checked by the policy;
+callers must also condition writes on the observed status and version so races
+cannot overwrite a newer state. Draft creation, approval verification, and
+conversion to `BOOKING_CREATED` are outside this transition policy.
+
 ---
 
 ## 10. Negotiation Data Model
