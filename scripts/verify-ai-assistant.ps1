@@ -210,8 +210,14 @@ try {
     & dotnet run --project (Join-Path $root "scripts\AiAssistantVerificationRunner") -- @runnerArgs
     $exitCode = $LASTEXITCODE
     $ErrorActionPreference = $previous
-    Write-Step "report: $output\report.json"
-    Write-Step "summary: $output\summary.md"
+    if (-not (Test-Path (Join-Path $output "report.json"))) {
+        Write-Host "[verify] BLOCKED: the verification runner exited with code $exitCode without writing a report"
+        $exitCode = 2
+    }
+    else {
+        Write-Step "report: $output\report.json"
+        Write-Step "summary: $output\summary.md"
+    }
 }
 catch {
     if ($script:buildFailed) {
