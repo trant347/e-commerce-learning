@@ -351,6 +351,55 @@ public partial class CategoryFirstIntegrationTests
     }
 
     [Theory]
+    [InlineData("Tell me about the TaskMaster with ID 6b1ed527ac757d2bb6df8889.", true)]
+    [InlineData("What is 6B1ED527AC757D2BB6DF8889's hourly rate?", true)]
+    [InlineData("Find a carpenter, order 6b1ed527ac757d2bb6df88891", false)]
+    [InlineData("Find a carpenter", false)]
+    public async Task SearchOrchestrator_SpecificTaskMasterIdBypassesCategoryResolution(
+        string message, bool bypassed)
+    {
+        var jev = new RecordingJev(_ => Resolved("decision:needs_clarification"));
+        var model = new RecordingChat(_ => Answer(NoFilters));
+        var search = new RecordingTool("search_task_masters", "[]");
+        var orchestrator = new SearchOrchestrator(
+            new CategoryDecisionService(Options.Create(ResolutionOptions()), jev),
+            new SearchFilterExtractionService(), new ToolRegistry([search]),
+            NullLogger<SearchOrchestrator>.Instance);
+        var budget = new RequestRoundBudget(3);
+
+        var outcome = await orchestrator.RunAsync(new SearchRequestContext(
+            new ChatRequest { Message = message }, ["Earlier I saw 6b1ed527ac757d2bb6df8889"],
+            Snapshot(Version), model, () => TimeSpan.FromSeconds(7), budget, Context));
+
+        Assert.IsType(bypassed ? typeof(SearchResult.NotApplicable) : typeof(SearchResult.NeedsClarification), outcome);
+        Assert.Equal(bypassed ? 0 : 1, jev.Calls);
+        Assert.Equal(0, search.Calls);
+        Assert.Empty(model.Requests);
+    }
+
+    [Fact]
+    public async Task EagerSearch_TaskMasterIdRequestReachesLookupTool()
+    {
+        const string id = "6b1ed527ac757d2bb6df8889";
+        var model = new RecordingChat(round => round == 1
+            ? Calls("lookup", "get_task_master_by_id", $$"""{"id":"{{id}}"}""")
+            : Answer("Verifier Carpenter charges $40 per hour."));
+        var jev = new RecordingJev(_ => throw new InvalidOperationException("Category resolution must not run"));
+        var search = new RecordingTool("search_task_masters", "[]");
+        var lookup = new RecordingTool("get_task_master_by_id", $$"""{"id":"{{id}}","name":"Verifier Carpenter"}""");
+
+        var response = await Service(model, jev, search, other: lookup, onDemandSearchEnabled: false).ChatAsync(
+            new ChatRequest { Message = $"Tell me about the TaskMaster with ID {id}." },
+            Context, CancellationToken.None);
+
+        Assert.Equal(0, jev.Calls);
+        Assert.Equal(0, search.Calls);
+        Assert.Equal(1, lookup.Calls);
+        Assert.Equal(id, lookup.Arguments!["id"]);
+        Assert.Contains("Verifier Carpenter", response.Answer);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task SearchOrchestrator_RetrievalFailureIsUnavailable_ButCancellationPropagates(

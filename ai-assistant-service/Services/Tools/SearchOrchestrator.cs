@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace ai_assistant_service.Services.Tools;
 
@@ -8,11 +9,20 @@ public sealed class SearchOrchestrator(
     ToolRegistry toolRegistry,
     ILogger<SearchOrchestrator> logger) : ISearchOrchestrator
 {
+    // TaskMaster profile IDs are MongoDB ObjectIds.
+    private static readonly Regex RecordIdPattern = new(
+        @"(?<![0-9a-f])[0-9a-f]{24}(?![0-9a-f])",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
     public async Task<SearchResult> RunAsync(
         SearchRequestContext context,
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        // A request naming a specific record is a lookup, not a category search; let the model use the by-ID tools.
+        if (RecordIdPattern.IsMatch(context.Request.Message ?? string.Empty))
+            return new SearchResult.NotApplicable();
+
         var decision = await categoryDecisions.ResolveAsync(
             context.Request, context.UserHistory, context.Catalog, context.Client,
             context.RemainingTime, context.Budget, cancellationToken);
