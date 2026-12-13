@@ -301,10 +301,11 @@ services:
     entrypoint: ["/bin/sh", "-c"]
     command:
     - |
+      set -e
       echo "Waiting for Ollama server to be ready..."
       sleep 10
-      echo "Pulling qwen3:8b model (this may take a few minutes)..."
-      ollama pull qwen3:8b
+      echo "Pulling qwen3.5:9b model (this may take a few minutes)..."
+      ollama pull qwen3.5:9b
       echo "Model pull complete!"
     restart: "no"
 
@@ -316,7 +317,7 @@ services:
     environment:
     - Ollama__BaseUrl=http://ollama:11434
     - AiModels__Tasks__chat__Provider=Ollama
-    - AiModels__Tasks__chat__Model=qwen3:8b
+    - AiModels__Tasks__chat__Model=qwen3.5:9b
     - AiModels__Tasks__chat__TimeoutSeconds=600
     - AiModels__Tasks__chat__RequestTimeoutSeconds=3000
     - AiModels__Tasks__chat__MaxOutputTokens=1024

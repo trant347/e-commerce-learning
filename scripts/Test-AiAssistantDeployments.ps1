@@ -73,10 +73,16 @@ try {
         Policy__MinimumConfidence = ""; Policy__MinimumProbability = ""
         Policy__MinimumMargin = ""; Policy__DistributionTolerance = ""
     }
+    $defaultOllamaModel = "qwen3.5:9b"
     $local = Render-Recipe @($base)
-    Check-Chat $local "Ollama" "qwen3:8b" "600" "3000"
+    Check-Chat $local "Ollama" $defaultOllamaModel "600" "3000"
     Check-Jev $local "legacy" "ChatModel" $emptyJev
     Require ($null -ne $local.services.ollama -and $null -ne $local.services.'ollama-init') "Local Ollama services missing."
+    $localModel = $local.services.'ai-assistant-service'.environment.AiModels__Tasks__chat__Model
+    $initCommand = $local.services.'ollama-init'.command -join "`n"
+    Require ($initCommand -match "(?m)^\s*ollama pull $([regex]::Escape($localModel))\s*$") "Ollama init does not pull the configured chat model."
+    $appSettings = Get-Content -Raw (Join-Path $root "ai-assistant-service\appsettings.json") | ConvertFrom-Json
+    Require ($appSettings.AiModels.Tasks.chat.Model -eq $localModel) "Compose and appsettings disagree on the default chat model."
     Require ($null -ne $local.services.'ai-assistant-service'.depends_on.ollama) "Local Ollama dependency missing."
     Require ([string]::IsNullOrEmpty($local.services.'ai-assistant-service'.environment.OpenRouter__ApiKey)) "All-Ollama requires a key."
 
@@ -132,7 +138,7 @@ try {
         Policy__DistributionTolerance = $jevVariables.JEV_POLICY_DISTRIBUTION_TOLERANCE
     }
     $localJev = Render-Recipe @($base)
-    Check-Chat $localJev "Ollama" "qwen3:8b" "600" "3000"
+    Check-Chat $localJev "Ollama" $defaultOllamaModel "600" "3000"
     Check-Jev $localJev "catalog-llm" "Jev" $configuredJev
     Require ($localJev.services.'ai-assistant-service'.environment.OpenRouter__ApiKey -eq "fake-compose-test-key") "Jev with Ollama chat lost the shared key."
     $remoteJev = Render-Recipe @($base, $remote)
@@ -144,7 +150,7 @@ try {
     Set-TestEnvironment "JEV_CATEGORY_MODE" "legacy"
     Set-TestEnvironment "JEV_CATEGORY_SEMANTIC_PROVIDER" "ChatModel"
     $rolledBack = Render-Recipe @($base)
-    Check-Chat $rolledBack "Ollama" "qwen3:8b" "600" "3000"
+    Check-Chat $rolledBack "Ollama" $defaultOllamaModel "600" "3000"
     Check-Jev $rolledBack "legacy" "ChatModel" $configuredJev
     Require ($null -ne $rolledBack.services.'ai-assistant-service'.depends_on.ollama) "Jev rollback lost Ollama."
 
