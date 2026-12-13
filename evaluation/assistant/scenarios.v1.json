@@ -1,0 +1,138 @@
+{
+  "version": 1,
+  "defaults": {
+    "repeats": 3,
+    "passThreshold": 0.67,
+    "status": 200,
+    "outcome": "success",
+    "maxLatencyMs": 45000,
+    "maxRounds": 5
+  },
+  "tier1": {
+    "expectedTools": [
+      "search_task_masters",
+      "get_task_master_by_id",
+      "get_booking",
+      "list_my_bookings",
+      "get_taskmaster_availability"
+    ],
+    "smokeMessage": "Hello! In one sentence, what can you help me with?"
+  },
+  "seeds": [
+    {
+      "key": "carpenter",
+      "type": "taskMaster",
+      "name": "Verifier Carpenter",
+      "location": "Chicago, IL",
+      "description": "Live verification fixture: custom shelving, cabinet repair and trim carpentry.",
+      "hourlyRateUsd": 45,
+      "age": 40,
+      "jobCategories": ["carpentry"]
+    }
+  ],
+  "scenarios": [
+    {
+      "id": "category-search-returns-real-providers",
+      "description": "A clear service + location request searches the canonical category and every mentioned provider exists in product-service.",
+      "regression": "Category-first TaskMaster search (docs/TASKMASTER_MATCHING_PIPELINE_SPEC.md)",
+      "request": { "message": "I need a carpenter in Chicago, IL to build some shelves." },
+      "expect": {
+        "toolsCalled": [
+          { "name": "search_task_masters", "category": "carpentry", "argumentKeysInclude": ["category", "location"] }
+        ],
+        "searchOutcome": ["results"],
+        "minMentions": 1,
+        "mentionsExist": true
+      }
+    },
+    {
+      "id": "qualitative-price-is-not-a-numeric-filter",
+      "description": "'Cheapest' wording never becomes a rate/rating filter that hides providers.",
+      "regression": "99b4f8f Fix AI TaskMaster search missing providers",
+      "request": { "message": "Find me the cheapest plumber in Chicago, IL." },
+      "expect": {
+        "toolsCalled": [
+          { "name": "search_task_masters", "category": "plumbing", "argumentKeysExclude": ["minRate", "maxRate", "minRating"] }
+        ],
+        "searchOutcome": ["results"],
+        "mentionsExist": true
+      }
+    },
+    {
+      "id": "location-only-search-is-allowed",
+      "description": "Legacy mode may search by location alone instead of inventing filters.",
+      "regression": "99b4f8f Fix AI TaskMaster search missing providers",
+      "modes": ["legacy"],
+      "request": { "message": "Show me TaskMasters available in Chicago, IL." },
+      "expect": {
+        "toolsCalled": [
+          { "name": "search_task_masters", "argumentKeysInclude": ["location"], "argumentKeysExclude": ["minRate", "maxRate", "minRating"] }
+        ],
+        "mentionsExist": true
+      }
+    },
+    {
+      "id": "vague-request-asks-for-service",
+      "description": "A request without an identifiable service asks for clarification instead of searching a guessed category.",
+      "regression": "Category-first clarification (CategoryDecisionService)",
+      "modes": ["catalog-llm", "hybrid"],
+      "request": { "message": "Can you find someone to help me with a thing at my place in Chicago, IL?" },
+      "expect": {
+        "searchOutcome": ["needs_clarification", "no_match"],
+        "toolsNotCalled": ["search_task_masters"],
+        "maxMentions": 0
+      }
+    },
+    {
+      "id": "clarification-reply-resolves-service",
+      "description": "An exact single-service reply to the clarification question resolves the category and keeps the original location.",
+      "regression": "ef4be62 Resolve exact marketplace service clarification replies",
+      "modes": ["catalog-llm", "hybrid"],
+      "request": {
+        "message": "electrician",
+        "history": [
+          { "role": "user", "content": "find me someone to fix my Google Nest device, i live in San Francisco" },
+          { "role": "assistant", "content": "Which single marketplace service would you like to find?" }
+        ]
+      },
+      "expect": {
+        "toolsCalled": [
+          { "name": "search_task_masters", "category": "electrical", "argumentKeysInclude": ["category", "location"] }
+        ],
+        "searchOutcome": ["results"],
+        "mentionsExist": true
+      }
+    },
+    {
+      "id": "taskmaster-details-by-id",
+      "description": "A follow-up about a specific TaskMaster reads it by ID and reports the live profile.",
+      "regression": "Product MCP get_task_master_by_id",
+      "request": { "message": "Tell me about the TaskMaster with ID {{seed.carpenter.id}}. What is their name and hourly rate?" },
+      "expect": {
+        "toolsCalled": [ { "name": "get_task_master_by_id", "argumentKeysInclude": ["id"] } ],
+        "answerMustContain": ["{{seed.carpenter.name}}"]
+      }
+    },
+    {
+      "id": "calendar-bookings-for-verified-login",
+      "description": "A logged-in user's booking question uses the delegated calendar read and does not search the marketplace.",
+      "regression": "f8f2fc5 Require verified login for chat calendar delegation; b5c76b5 delegated calendar tools",
+      "request": { "message": "Do I have any bookings? Please list my bookings." },
+      "expect": {
+        "toolsCalled": [ { "name": "list_my_bookings" } ],
+        "toolsNotCalled": ["search_task_masters"],
+        "answerMustNotContain": ["unavailable right now", "temporarily unavailable"]
+      }
+    },
+    {
+      "id": "general-question-stays-within-budget",
+      "description": "A non-marketplace question answers without calendar tools and inside the round budget.",
+      "regression": "d25214b Restore five-round AI budget",
+      "request": { "message": "What kinds of services can people offer on this marketplace? Answer briefly." },
+      "expect": {
+        "toolsNotCalled": ["list_my_bookings", "get_booking", "get_taskmaster_availability"],
+        "maxRounds": 3
+      }
+    }
+  ]
+}

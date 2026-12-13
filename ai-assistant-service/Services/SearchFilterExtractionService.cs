@@ -78,8 +78,9 @@ public sealed class SearchFilterExtractionService
                 "Extract only explicitly user-stated search filters. Return one JSON object with hard (object), soft (array), " +
                 "and unsupportedHard (array). Hard fields can only be location, minRate, maxRate or minRating. " +
                 "The hard value must be a JSON object keyed by field, never an array; for example, " +
-                "{\"location\":{\"value\":\"Chicago\",\"evidence\":\"Chicago\",\"unit\":\"place\"}}. " +
+                "{\"location\":{\"value\":\"Chicago, IL\",\"evidence\":\"Chicago, IL\",\"unit\":\"place\"}}. " +
                 "Each hard field is {value,evidence,unit}; location uses unit 'place', rates 'usd_per_hour', rating 'rating_0_5'. " +
+                "A location value is the place exactly as the user wrote it, including any state. " +
                 "Evidence must be an exact substring of a user message. " +
                 "When the current reply only clarifies the service for the same search, retain explicit filters " +
                 "from the earlier user request, including an explicitly stated city without a state. " +
@@ -87,7 +88,8 @@ public sealed class SearchFilterExtractionService
                 "total-job budgets must go in unsupportedHard if mandatory. Soft preferences must never become hard filters. " +
                 "Qualitative price preferences such as cheapest, lowest price or most affordable are not hard constraints; " +
                 "when they have no numeric value, omit them from both soft and unsupportedHard. " +
-                "Each soft entry is {field,value,unit,evidence}; each unsupportedHard entry is {evidence}. " +
+                "Each soft entry is {field,value,unit,evidence} with a supported field and a value typed like the hard field; " +
+                "qualitative price words such as cheapest are never soft entries. Each unsupportedHard entry is {evidence}. " +
                 "Do not assume availability or date support. Unspecified filters stay absent. " +
                 "If there are no supported filters or mandatory unsupported requirements, return exactly " +
                 "{\"hard\":{},\"soft\":[],\"unsupportedHard\":[]}. No prose or code fences."),

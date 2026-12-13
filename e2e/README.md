@@ -20,7 +20,7 @@ The flow exercises: frontend BFF, `authorization-service`, `product-service`, Ka
 ## Design
 
 ### Real environment, no service mocks
-We run against the actual `docker-compose.yml` stack. Mocks would defeat the purpose of an integration scenario that depends on JWT auth, Kafka eventing, and the notification consumer. The only service we'd consider mocking is `ai-assistant-service` (the LLM is non-deterministic) — but the current scenario does not call it, so nothing is stubbed today. When AI-dependent flows are added, prefer `page.route('**/ai-assistant/**', ...)` to return fixed responses rather than hitting Ollama.
+We run against the actual `docker-compose.yml` stack. Mocks would defeat the purpose of an integration scenario that depends on JWT auth, Kafka eventing, and the notification consumer. The only thing Playwright UI specs stub is the `ai-assistant-service` HTTP response (the LLM is non-deterministic): prefer `page.route('**/ai-assistant/**', ...)` to return fixed responses. The assistant itself — real model, MCP tools, product/calendar data and logs — is verified live by [`scripts/verify-ai-assistant.ps1`](../scripts/verify-ai-assistant.ps1) with the scenarios in [`evaluation/assistant/`](../evaluation/assistant/README.md), not by these specs.
 
 ### Wait for services before testing
 [global-setup.ts](global-setup.ts) polls the frontend, auth, product, and notification services until each responds (`< 500`). Tests do not start until the stack is healthy.
@@ -130,7 +130,7 @@ $env:FRONTEND_URL = "http://localhost:4000"; npm test
    test.use({ storageState: USER_STATE_FILE });
    ```
 2. If your scenario needs a brand-new user (e.g. to avoid the PENDING conflict), register one inline via `helpers.registerUser` + `loginAndGetToken` and write a fresh storageState file.
-3. For flows that hit `ai-assistant-service`, stub it at the network layer to keep the test deterministic:
+3. For UI flows that hit `ai-assistant-service`, stub it at the network layer to keep the test deterministic (assistant behavior itself is covered by `scripts/verify-ai-assistant.ps1`):
    ```ts
    await page.route('**/ai-assistant/**', route =>
      route.fulfill({ status: 200, body: JSON.stringify({ reply: 'fixed answer' }) }),

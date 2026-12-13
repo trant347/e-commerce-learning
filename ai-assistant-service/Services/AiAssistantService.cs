@@ -84,10 +84,12 @@ public sealed class AiAssistantService : IAiAssistantService
         using var telemetry = AiAssistantTelemetry.StartChat(client.Profile, cancellationToken);
         using var deadline = TaskModelRequestDeadline.Create(client.Profile, cancellationToken);
         var elapsed = Stopwatch.StartNew();
+        var traceId = Activity.Current?.TraceId.ToHexString();
+        var summary = new ChatRequestSummary();
         try
         {
             return await RunConversationAsync(
-                request, executionContext, client, telemetry, elapsed, deadline.Token);
+                request, executionContext, client, telemetry, summary, elapsed, deadline.Token);
         }
         catch (OperationCanceledException) when (deadline.IsCancellationRequested)
         {
@@ -127,6 +129,120 @@ public sealed class AiAssistantService : IAiAssistantService
             return SafeAnswer(client.Profile.Model,
                 "I couldn't finish matching this request. Please try rephrasing.");
         }
+        finally
+        {
+            LogSummary(traceId, summary, telemetry, cancellationToken);
+        }
+    }
+
+    private void LogSummary(
+        string? traceId,
+        ChatRequestSummary summary,
+        AiAssistantTelemetry.ChatTelemetry telemetry,
+        CancellationToken cancellationToken)
+    {
+        var outcome = telemetry.Outcome
+            ?? (cancellationToken.IsCancellationRequested
+                ? AiAssistantTelemetry.Canceled
+                : AiAssistantTelemetry.Failure);
+        _logger.LogInformation(
+            ChatRequestSummary.EventName + " {ChatSummary}",
+            summary.ToJson(
+                traceId,
+                outcome,
+                telemetry.ErrorType,
+                telemetry.Rounds,
+                telemetry.RoundLimitReached,
+                _toolRegistry.All.Select(tool => tool.Name)));
+    }
+
+    private static void RecordSearch(
+        ChatRequestSummary summary,
+        SearchResult outcome,
+        CategoryCatalogSnapshot catalog)
+    {
+        summary.SearchOutcome = outcome switch
+        {
+            SearchResult.Results => "results",
+            SearchResult.NeedsClarification => "needs_clarification",
+            SearchResult.NoMatch => "no_match",
+            SearchResult.Unavailable => "unavailable",
+            SearchResult.NotApplicable => "not_applicable",
+            _ => "unknown"
+        };
+        if (outcome is SearchResult.NeedsClarification clarification)
+            summary.ClarificationReason = clarification.Reason.ToString();
+        if (outcome is SearchResult.Results results)
+        {
+            summary.ToolCompleted(
+                SearchFilterGrounding.SearchToolName,
+                results.Arguments.Keys,
+                succeeded: true,
+                KnownCategory(results.Arguments, catalog.CategoryIds));
+        }
+    }
+
+    /// <summary>Returns only schema-declared argument keys so model-invented keys are never logged.</summary>
+    private static IEnumerable<string> DeclaredArgumentKeys(
+        IToolDefinition? tool,
+        IReadOnlyDictionary<string, JsonElement> arguments)
+    {
+        var properties = SchemaProperties(tool);
+        return properties is null
+            ? []
+            : arguments.Keys.Where(key => properties.Value.TryGetProperty(key, out _)).ToArray();
+    }
+
+    private static string? ModelSearchCategory(
+        IToolDefinition? tool,
+        IReadOnlyDictionary<string, JsonElement> arguments,
+        CategoryCatalogSnapshot? catalog)
+    {
+        if (tool is null || !string.Equals(
+                tool.Name, SearchFilterGrounding.SearchToolName, StringComparison.OrdinalIgnoreCase))
+            return null;
+
+        var known = new List<string>(catalog?.CategoryIds ?? []);
+        if (SchemaProperties(tool) is { } properties
+            && properties.TryGetProperty(McpCategoryEnumRefresher.CategoryParameterName, out var category)
+            && category.ValueKind == JsonValueKind.Object
+            && category.TryGetProperty("enum", out var values)
+            && values.ValueKind == JsonValueKind.Array)
+        {
+            known.AddRange(values.EnumerateArray()
+                .Where(value => value.ValueKind == JsonValueKind.String)
+                .Select(value => value.GetString()!));
+        }
+        return KnownCategory(arguments, known);
+    }
+
+    private static string? KnownCategory(
+        IReadOnlyDictionary<string, JsonElement> arguments,
+        IEnumerable<string> knownCategoryIds)
+    {
+        if (!arguments.TryGetValue(McpCategoryEnumRefresher.CategoryParameterName, out var value))
+            return null;
+        if (value.ValueKind == JsonValueKind.Array && value.GetArrayLength() == 1)
+            value = value[0];
+        if (value.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
+            return null;
+        var candidate = value.ValueKind == JsonValueKind.String ? value.GetString()?.Trim() : null;
+        if (string.IsNullOrEmpty(candidate))
+            return candidate is null ? ChatRequestSummary.UnrecognizedCategory : null;
+        return knownCategoryIds.FirstOrDefault(id => string.Equals(id, candidate, StringComparison.OrdinalIgnoreCase))
+            ?? ChatRequestSummary.UnrecognizedCategory;
+    }
+
+    private static JsonElement? SchemaProperties(IToolDefinition? tool)
+    {
+        if (tool is null)
+            return null;
+        var schema = JsonSerializer.SerializeToElement(tool.ParametersSchema);
+        return schema.ValueKind == JsonValueKind.Object
+            && schema.TryGetProperty("properties", out var properties)
+            && properties.ValueKind == JsonValueKind.Object
+                ? properties
+                : null;
     }
 
     private async Task<ChatResponse> RunConversationAsync(
@@ -134,6 +250,7 @@ public sealed class AiAssistantService : IAiAssistantService
         ToolExecutionContext executionContext,
         ITaskChatModelClient client,
         AiAssistantTelemetry.ChatTelemetry telemetry,
+        ChatRequestSummary summary,
         Stopwatch elapsed,
         CancellationToken cancellationToken)
     {
@@ -154,7 +271,9 @@ public sealed class AiAssistantService : IAiAssistantService
 
         var richMode = CategoryResolutionModes.IsRichCatalogMode(_categoryOptions.Mode);
         var onDemandSearch = richMode && _onDemandSearchEnabled;
-        telemetry.SearchFlowSelected(richMode ? onDemandSearch ? "on_demand" : "eager" : "legacy");
+        var searchFlow = richMode ? onDemandSearch ? "on_demand" : "eager" : "legacy";
+        telemetry.SearchFlowSelected(searchFlow);
+        summary.SearchFlow = searchFlow;
         var messages = richMode
             ? new List<ChatModelMessage>
                 { new(ChatModelRoles.System, onDemandSearch ? OnDemandSearchSystemPrompt : EagerSearchSystemPrompt) }
@@ -210,6 +329,7 @@ public sealed class AiAssistantService : IAiAssistantService
                     () => TimeSpan.FromSeconds(client.Profile.RequestTimeoutSeconds) - elapsed.Elapsed,
                     budget, executionContext),
                 cancellationToken);
+            RecordSearch(summary, outcome, capturedCatalog);
             if (outcome is SearchResult.Results search)
             {
                 marketplaceSearchExecuted = true;
@@ -325,6 +445,7 @@ public sealed class AiAssistantService : IAiAssistantService
                                 ChatModelRoles.Tool, budgetExhaustedToolResult, toolCallId: toolCall.Id));
                             continue;
                         }
+                        RecordSearch(summary, searchResult, capturedCatalog);
                         if (searchResult is not SearchResult.Results search)
                         {
                             if (searchResult is not SearchResult.Unavailable)
@@ -369,6 +490,8 @@ public sealed class AiAssistantService : IAiAssistantService
                 var registeredTool = _toolRegistry.Get(toolName);
                 var registeredToolName = registeredTool?.Name ?? AiAssistantTelemetry.UnregisteredTool;
                 var isCalendarRead = CalendarDelegationPolicy.RequiredScope(toolName.ToLowerInvariant()) is not null;
+                var summaryArgumentKeys = DeclaredArgumentKeys(registeredTool, args);
+                var summaryCategory = ModelSearchCategory(registeredTool, args, capturedCatalog);
 
                 string result;
                 try
@@ -382,6 +505,7 @@ public sealed class AiAssistantService : IAiAssistantService
                         args,
                         cancellationToken);
                     telemetry.ToolCallCompleted(registeredToolName, succeeded: true);
+                    summary.ToolCompleted(registeredToolName, summaryArgumentKeys, succeeded: true, summaryCategory);
                     if (!executedToolNames.Contains(toolName, StringComparer.Ordinal))
                         executedToolNames.Add(toolName);
                 }
@@ -393,6 +517,7 @@ public sealed class AiAssistantService : IAiAssistantService
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     telemetry.ToolCallCompleted(registeredToolName, succeeded: false);
+                    summary.ToolCompleted(registeredToolName, summaryArgumentKeys, succeeded: false);
                     _logger.LogWarning("Calendar tool failed: tool={ToolName}, exception type={ExceptionType}",
                         registeredToolName, exception.GetType().Name);
                     telemetry.Succeeded(false);
@@ -407,6 +532,7 @@ public sealed class AiAssistantService : IAiAssistantService
                 {
                     hadToolExecutionFailure = true;
                     telemetry.ToolCallCompleted(registeredToolName, succeeded: false);
+                    summary.ToolCompleted(registeredToolName, summaryArgumentKeys, succeeded: false, summaryCategory);
                     _logger.LogError(
                         "Tool execution failed for tool={ToolName}, exception type={ExceptionType}",
                         toolName,
@@ -440,6 +566,7 @@ public sealed class AiAssistantService : IAiAssistantService
             finalContent.Length, messages.Count);
 
         var mentions = ExtractMentions(executedToolMessages);
+        summary.MentionCount = mentions.Count;
         cancellationToken.ThrowIfCancellationRequested();
         _logger.LogInformation("Extracted {MentionCount} task master mentions from tool results", mentions.Count);
 

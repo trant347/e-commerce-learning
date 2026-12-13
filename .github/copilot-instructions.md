@@ -26,7 +26,14 @@ CI is defined in `.github/workflows/test.yml`.
 - Single Jest file/test: `npm test -- PayBooking.test.tsx -t "funds an accepted booking"`.
 - Playwright E2E from `e2e/` requires the real Docker Compose stack: `npm test`. Run one spec with `npx playwright test tests\booking-multihour.spec.ts`; select a test with `--grep "test name"`.
 
-Playwright intentionally uses one worker because scenarios share cross-actor state and databases. Reuse the storage-state setup in `e2e/global-setup.ts`; create unique users for scenarios affected by the one-pending-application rule. Prefer polling/assertions over fixed sleeps, and stub AI network calls because Ollama output is nondeterministic.
+Playwright intentionally uses one worker because scenarios share cross-actor state and databases. Reuse the storage-state setup in `e2e/global-setup.ts`; create unique users for scenarios affected by the one-pending-application rule. Prefer polling/assertions over fixed sleeps, and stub AI network calls in Playwright UI specs because model output is nondeterministic. Live assistant behavior is verified separately by `scripts\verify-ai-assistant.ps1` (see Definition of Done).
+
+## Definition of Done
+
+- Subtasks and intermediate steps: the relevant unit/integration tests are enough.
+- A completed task that changes `ai-assistant-service`, the MCP tools it consumes (product-service `mcp/`, calendar-service MCP endpoints), their contracts, or the assistant's Compose configuration is done only when live verification passes against the real stack: `powershell -ExecutionPolicy Bypass -File scripts\verify-ai-assistant.ps1` (exit 0). It defaults to OpenRouter with a $0.50 per-run spend cap; `-Model Ollama` runs locally. Follow `.github/skills/verify-ai-assistant/SKILL.md` for the fix loop and include the run's `summary.md` in your final report.
+- Exit 1 is a verification failure to fix. Exit 2 means verification was blocked (Docker, `.env`, key, lock, or spend cap); report the exact reason instead of claiming success.
+- `evaluation/assistant/` scenario and allowlist files are read-only while fixing; changing expectations needs explicit human approval.
 
 ## Architecture
 

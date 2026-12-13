@@ -275,6 +275,11 @@ public static class AiAssistantTelemetry
             _activity = StartActivity(ChatActivityName, profile);
         }
 
+        public string? Outcome => _outcome;
+        public string? ErrorType => _errorType;
+        public int Rounds => _rounds;
+        public bool RoundLimitReached { get; private set; }
+
         public void RoundStarted() => _rounds++;
 
         public void SearchFlowSelected(string flow) =>
@@ -293,6 +298,7 @@ public static class AiAssistantTelemetry
         public void Succeeded(bool roundLimitReached)
         {
             _outcome = Success;
+            RoundLimitReached = roundLimitReached;
             _activity?.SetTag(OutcomeTag, Success);
             _activity?.SetTag(ChatRoundLimitTag, roundLimitReached);
         }

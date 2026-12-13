@@ -9,6 +9,7 @@ using ai_assistant_service.Services.ChatModels;
 using ai_assistant_service.Services.Clients;
 using ai_assistant_service.Services.Contracts;
 using ai_assistant_service.Services.Mcp;
+using ai_assistant_service.Services.Telemetry;
 using ai_assistant_service.Services.Tools;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Logging;
@@ -147,6 +148,45 @@ public partial class CategoryFirstIntegrationTests
         Assert.Empty(response.Sources);
         Assert.Empty(response.Mentions);
         Assert.False(string.IsNullOrWhiteSpace(response.Answer));
+    }
+
+    [Theory]
+    [InlineData("carpentry", "results", null)]
+    [InlineData("decision:needs_clarification", "needs_clarification", "Category")]
+    public async Task ChatSummaryLog_RecordsSearchOutcomeAndCatalogCategoryWithoutValues(
+        string decision, string expectedOutcome, string? expectedReason)
+    {
+        var logger = new CaptureLogger();
+        var model = new RecordingChat(round => Answer(round == 1 ? Filters : "Found Alice."));
+        var jev = new RecordingJev(_ => Resolved(decision));
+        var search = new RecordingTool("search_task_masters", """[{"id":"tm-1","name":"Alice"}]""");
+
+        await Service(model, jev, search, logger: logger, onDemandSearchEnabled: false).ChatAsync(
+            new ChatRequest { Message = "Find a carpenter in Chicago, IL under $50/hour, preferably rated 4.5 stars" },
+            Context, CancellationToken.None);
+
+        var entry = Assert.Single(logger.Entries, entry =>
+            entry.StartsWith(ChatRequestSummary.EventName + " ", StringComparison.Ordinal));
+        Assert.DoesNotContain("Chicago", entry, StringComparison.Ordinal);
+        using var summary = JsonDocument.Parse(entry[(ChatRequestSummary.EventName.Length + 1)..]);
+        var root = summary.RootElement;
+        Assert.Equal("eager", root.GetProperty("searchFlow").GetString());
+        Assert.Equal(expectedOutcome, root.GetProperty("searchOutcome").GetString());
+        Assert.Equal(expectedReason,
+            root.TryGetProperty("clarificationReason", out var reason) ? reason.GetString() : null);
+        var tools = root.GetProperty("tools").EnumerateArray().ToArray();
+        if (expectedOutcome != "results")
+        {
+            Assert.Empty(tools);
+            return;
+        }
+        var call = Assert.Single(tools);
+        Assert.Equal("search_task_masters", call.GetProperty("name").GetString());
+        Assert.Equal("carpentry", call.GetProperty("category").GetString());
+        var keys = call.GetProperty("argumentKeys").EnumerateArray().Select(key => key.GetString()).ToArray();
+        Assert.Contains("category", keys);
+        Assert.Contains("location", keys);
+        Assert.Equal(1, root.GetProperty("mentionCount").GetInt32());
     }
 
     [Fact]
@@ -308,6 +348,55 @@ public partial class CategoryFirstIntegrationTests
         }
         if (selected != "carpentry")
             Assert.Empty(model.Requests);
+    }
+
+    [Theory]
+    [InlineData("Tell me about the TaskMaster with ID 6b1ed527ac757d2bb6df8889.", true)]
+    [InlineData("What is 6B1ED527AC757D2BB6DF8889's hourly rate?", true)]
+    [InlineData("Find a carpenter, order 6b1ed527ac757d2bb6df88891", false)]
+    [InlineData("Find a carpenter", false)]
+    public async Task SearchOrchestrator_SpecificTaskMasterIdBypassesCategoryResolution(
+        string message, bool bypassed)
+    {
+        var jev = new RecordingJev(_ => Resolved("decision:needs_clarification"));
+        var model = new RecordingChat(_ => Answer(NoFilters));
+        var search = new RecordingTool("search_task_masters", "[]");
+        var orchestrator = new SearchOrchestrator(
+            new CategoryDecisionService(Options.Create(ResolutionOptions()), jev),
+            new SearchFilterExtractionService(), new ToolRegistry([search]),
+            NullLogger<SearchOrchestrator>.Instance);
+        var budget = new RequestRoundBudget(3);
+
+        var outcome = await orchestrator.RunAsync(new SearchRequestContext(
+            new ChatRequest { Message = message }, ["Earlier I saw 6b1ed527ac757d2bb6df8889"],
+            Snapshot(Version), model, () => TimeSpan.FromSeconds(7), budget, Context));
+
+        Assert.IsType(bypassed ? typeof(SearchResult.NotApplicable) : typeof(SearchResult.NeedsClarification), outcome);
+        Assert.Equal(bypassed ? 0 : 1, jev.Calls);
+        Assert.Equal(0, search.Calls);
+        Assert.Empty(model.Requests);
+    }
+
+    [Fact]
+    public async Task EagerSearch_TaskMasterIdRequestReachesLookupTool()
+    {
+        const string id = "6b1ed527ac757d2bb6df8889";
+        var model = new RecordingChat(round => round == 1
+            ? Calls("lookup", "get_task_master_by_id", $$"""{"id":"{{id}}"}""")
+            : Answer("Verifier Carpenter charges $40 per hour."));
+        var jev = new RecordingJev(_ => throw new InvalidOperationException("Category resolution must not run"));
+        var search = new RecordingTool("search_task_masters", "[]");
+        var lookup = new RecordingTool("get_task_master_by_id", $$"""{"id":"{{id}}","name":"Verifier Carpenter"}""");
+
+        var response = await Service(model, jev, search, other: lookup, onDemandSearchEnabled: false).ChatAsync(
+            new ChatRequest { Message = $"Tell me about the TaskMaster with ID {id}." },
+            Context, CancellationToken.None);
+
+        Assert.Equal(0, jev.Calls);
+        Assert.Equal(0, search.Calls);
+        Assert.Equal(1, lookup.Calls);
+        Assert.Equal(id, lookup.Arguments!["id"]);
+        Assert.Contains("Verifier Carpenter", response.Answer);
     }
 
     [Theory]
