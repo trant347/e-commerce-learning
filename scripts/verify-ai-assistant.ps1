@@ -1,13 +1,13 @@
 <#
 .SYNOPSIS
-Live verification of ai-assistant-service against the real Docker Compose stack.
+Live verification of ai-assistant-service in a disposable Docker Compose stack.
 
 .DESCRIPTION
-Acquires a machine-wide lock, rebuilds changed service images, (re)starts the
-assistant and the services it calls, creates fresh test accounts, runs the Tier 1
+Acquires a machine-wide lock, builds verification-only images, starts a fresh
+Compose project, creates synthetic test accounts, runs the Tier 1
 smoke checks and the Tier 2 scenarios in evaluation/assistant/, captures the
 service logs for the run window and writes report.json + summary.md under
-.verification/ai-assistant/<run id>/.
+.verification/ai-assistant/<run id>/. Removes the project and its volumes on exit.
 
 Exit codes: 0 = pass, 1 = verification failure, 2 = blocked (environment, lock,
 missing key or spend cap).
@@ -20,11 +20,10 @@ powershell -ExecutionPolicy Bypass -File scripts\verify-ai-assistant.ps1 -Model 
 [CmdletBinding()]
 param(
     [ValidateSet("OpenRouter", "Ollama")]
-    [string]$Model = "OpenRouter",
+    [string]$Model = "Ollama",
     [ValidateSet("", "legacy", "catalog-llm", "hybrid")]
     [string]$CategoryMode = "",
     [string]$EnvFile = "",
-    [string]$ProjectName = "e-commerce-learning",
     [double]$MaxSpendUsd = 0.5,
     [int]$Repeats = 0,
     [string[]]$Scenario = @(),
@@ -35,11 +34,12 @@ param(
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
+$project = "taskmaster-ai-verify-$([Guid]::NewGuid().ToString('N'))"
 $services = [ordered]@{
-    "ai-assistant-service"   = @{ Image = "ai-assistant-service:latest"; Dir = "ai-assistant-service"; Sources = @("ai-assistant-service"); Args = @("build", "-t", "ai-assistant-service:latest", ".") }
-    "product-service"        = @{ Image = "product-service"; Dir = "product-service"; Sources = @("product-service"); Args = @("build", "--build-arg", "version=0.0.1-SNAPSHOT", "-t", "product-service", ".") }
-    "calendar-service"       = @{ Image = "calendar-service"; Dir = "calendar-service"; Sources = @("calendar-service", "payment-contracts"); Args = @("build", "--build-arg", "version=0.0.1-SNAPSHOT", "-f", "Dockerfile", "-t", "calendar-service", "..") }
-    "authentication-service" = @{ Image = "auth-service"; Dir = "authorization-service"; Sources = @("authorization-service"); Args = @("build", "--build-arg", "version=0.0.1-SNAPSHOT", "-t", "auth-service", ".") }
+    "ai-assistant-service"   = @{ Image = "taskmaster-ai-verify-assistant"; Dir = "ai-assistant-service"; Sources = @("ai-assistant-service"); Args = @(".") }
+    "product-service"        = @{ Image = "taskmaster-ai-verify-product"; Dir = "product-service"; Sources = @("product-service"); Args = @("--build-arg", "version=0.0.1-SNAPSHOT", ".") }
+    "calendar-service"       = @{ Image = "taskmaster-ai-verify-calendar"; Dir = "calendar-service"; Sources = @("calendar-service", "payment-contracts"); Args = @("--build-arg", "version=0.0.1-SNAPSHOT", "-f", "Dockerfile", "..") }
+    "authentication-service" = @{ Image = "taskmaster-ai-verify-auth"; Dir = "authorization-service"; Sources = @("authorization-service"); Args = @("--build-arg", "version=0.0.1-SNAPSHOT", ".") }
 }
 
 function Write-Step([string]$Message) { Write-Host "[verify] $Message" }
@@ -58,18 +58,6 @@ function Invoke-Native([string]$File, [string[]]$Arguments, [switch]$Quiet) {
     }
     if (-not $Quiet -and $code -ne 0) { $output | Select-Object -Last 40 | ForEach-Object { Write-Host "  $_" } }
     return @{ Code = $code; Output = @($output) }
-}
-
-function Resolve-EnvFile {
-    $candidates = @($EnvFile, $env:TASKMASTER_ENV_FILE, (Join-Path $root ".env"))
-    # Worktrees usually have no .env; fall back to the main checkout's (first `git worktree list` entry).
-    $worktrees = Invoke-Native "git" @("-C", $root, "worktree", "list", "--porcelain") -Quiet
-    $main = $worktrees.Output | Where-Object { $_ -like "worktree *" } | Select-Object -First 1
-    if ($main) { $candidates += (Join-Path ($main.Substring(9).Trim()) ".env") }
-    foreach ($candidate in $candidates) {
-        if ($candidate -and (Test-Path -LiteralPath $candidate -PathType Leaf)) { return (Resolve-Path -LiteralPath $candidate).Path }
-    }
-    return $null
 }
 
 function Read-EnvFile([string]$Path) {
@@ -108,7 +96,7 @@ function Build-Images {
         $reason = if ($inspect.Code -ne 0) { "image missing" } elseif ($source.Dirty) { "uncommitted changes" } elseif ($current) { "sources changed" } else { "image not built by this script" }
         Write-Step "building $name ($reason)"
         $labelValue = if ($source.Dirty) { "$($source.Hash)-dirty" } else { $source.Hash }
-        $arguments = @($service.Args[0], "--label", "taskmaster.source=$labelValue") + $service.Args[1..($service.Args.Count - 1)]
+        $arguments = @("build", "-t", $service.Image, "--label", "taskmaster.source=$labelValue") + $service.Args
         Push-Location (Join-Path $root $service.Dir)
         try { $result = Invoke-Native "docker" $arguments }
         finally { Pop-Location }
@@ -119,14 +107,47 @@ function Build-Images {
     }
 }
 
+$originalEnvironment = @{}
+function Set-VerificationEnv([string]$Name, [string]$Value) {
+    if (-not $originalEnvironment.ContainsKey($Name)) {
+        $originalEnvironment[$Name] = [Environment]::GetEnvironmentVariable($Name, "Process")
+    }
+    [Environment]::SetEnvironmentVariable($Name, $Value, "Process")
+}
+
+function Get-ServiceContainer([string]$Name) {
+    $result = Invoke-Native "docker" ($compose + @("ps", "--all", "--quiet", "--no-trunc", $Name)) -Quiet
+    $ids = @($result.Output | Where-Object { $_ -match '^[0-9a-f]{64}$' })
+    if ($result.Code -ne 0 -or $ids.Count -ne 1) { throw "Expected one container for $Name in $project." }
+    return $ids[0]
+}
+
+function Wait-Init([string]$Name, [int]$Seconds) {
+    $id = Get-ServiceContainer $Name
+    $deadline = (Get-Date).AddSeconds($Seconds)
+    do {
+        $result = Invoke-Native "docker" @("container", "inspect", "--format", "{{json .State}}", $id) -Quiet
+        if ($result.Code -ne 0) { throw "Could not inspect $Name in $project." }
+        $state = $result.Output | ConvertFrom-Json
+        if ($state.Status -eq "exited") {
+            if ($state.ExitCode -ne 0) { throw "$Name exited $($state.ExitCode) in $project." }
+            return
+        }
+        Start-Sleep -Seconds 2
+    } while ((Get-Date) -lt $deadline)
+    throw "$Name did not finish within $Seconds seconds in $project."
+}
+
 $lock = $null
+$startedProject = $false
 $script:buildFailed = $false
 $exitCode = 2
 try {
-    # ── Machine-wide lock: one verification run per shared Docker stack ─────────
+    # ── Machine-wide lock: serialize shared image builds and GPU use ─────────
     # The OS releases an exclusively opened file when the owning process dies, so a
     # crashed run can never leave a stale lock behind.
-    $lockDirectory = Join-Path $env:LOCALAPPDATA "TaskMasterHub"
+    $lockRoot = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { [System.IO.Path]::GetTempPath() }
+    $lockDirectory = Join-Path $lockRoot "TaskMasterHub"
     New-Item -ItemType Directory -Force -Path $lockDirectory | Out-Null
     $lockPath = Join-Path $lockDirectory "ai-verify.lock"
     $deadline = (Get-Date).AddMinutes($LockTimeoutMinutes)
@@ -149,38 +170,58 @@ try {
     $lock.SetLength(0); $lock.Write($owner, 0, $owner.Length); $lock.Flush()
 
     # ── Environment ──────────────────────────────────────────────────────────────
-    $resolvedEnv = Resolve-EnvFile
-    if (-not $resolvedEnv) { throw "No .env found. Pass -EnvFile, set TASKMASTER_ENV_FILE, or create .env from .env.example." }
-    Write-Step "using env file $resolvedEnv"
-    $settings = Read-EnvFile $resolvedEnv
-    foreach ($key in @("OPENROUTER_API_KEY", "TASKMASTER_ADMIN_USERNAME", "TASKMASTER_ADMIN_PASSWORD")) {
-        if (-not [Environment]::GetEnvironmentVariable($key) -and $settings[$key]) {
-            [Environment]::SetEnvironmentVariable($key, $settings[$key], "Process")
-        }
+    $sample = Join-Path $root ".env.example"
+    $settings = if ($EnvFile) { Read-EnvFile $EnvFile } else { @{} }
+    foreach ($key in @("JwtSecret", "CALENDAR_DELEGATION_SIGNING_KEY", "MONGO_ROOT_PASSWORD", "AUTH_DB_PASSWORD",
+            "PRODUCTS_DB_PASSWORD", "BOOKINGS_DB_PASSWORD", "NOTIFICATIONS_DB_PASSWORD", "PAYMENTS_DB_PASSWORD")) {
+        Set-VerificationEnv $key ([Guid]::NewGuid().ToString("N"))
     }
-    if ($CategoryMode) { $env:JEV_CATEGORY_MODE = $CategoryMode }
-    if ($Model -eq "OpenRouter" -and -not ($env:OPENROUTER_API_KEY -and ($env:OPENROUTER_CHAT_MODEL -or $settings["OPENROUTER_CHAT_MODEL"]))) {
-        throw "-Model OpenRouter needs OPENROUTER_API_KEY and OPENROUTER_CHAT_MODEL in $resolvedEnv or the environment."
+    Set-VerificationEnv "COMPOSE_PROFILES" ""
+    foreach ($key in @("AI_CHAT_HISTORY_MESSAGE_LIMIT", "AI_ON_DEMAND_SEARCH_ENABLED", "JEV_CATEGORY_MODE",
+            "JEV_CATEGORY_SEMANTIC_PROVIDER", "JEV_CATEGORY_MODEL", "JEV_CATEGORY_ENDPOINT", "JEV_CATEGORY_TIMEOUT_SECONDS",
+            "JEV_POLICY_VERSION", "JEV_POLICY_EVALUATED_MODEL", "JEV_POLICY_EVALUATED_CATALOG_VERSION",
+            "JEV_POLICY_MINIMUM_CONFIDENCE", "JEV_POLICY_MINIMUM_PROBABILITY", "JEV_POLICY_MINIMUM_MARGIN",
+            "JEV_POLICY_DISTRIBUTION_TOLERANCE", "OPENROUTER_API_KEY", "OPENROUTER_CHAT_MODEL", "OPENROUTER_HTTP_REFERER")) {
+        $value = if ($settings.ContainsKey($key)) { $settings[$key] } else { [Environment]::GetEnvironmentVariable($key, "Process") }
+        if ($Model -eq "Ollama" -and $key -like "OPENROUTER_*") { $value = "" }
+        Set-VerificationEnv $key $value
+    }
+    if ($CategoryMode) { Set-VerificationEnv "JEV_CATEGORY_MODE" $CategoryMode }
+    if ($Model -eq "Ollama" -and $env:JEV_CATEGORY_SEMANTIC_PROVIDER -eq "Jev" -and
+        $env:JEV_CATEGORY_MODE -in @("catalog-llm", "hybrid")) {
+        throw "-Model Ollama cannot run hosted Jev decisions. Set JEV_CATEGORY_SEMANTIC_PROVIDER=ChatModel or use legacy mode."
+    }
+    if ($Model -eq "OpenRouter" -and -not ($env:OPENROUTER_API_KEY -and $env:OPENROUTER_CHAT_MODEL)) {
+        throw "-Model OpenRouter needs OPENROUTER_API_KEY and OPENROUTER_CHAT_MODEL in -EnvFile or the environment."
     }
 
-    $compose = @("compose", "-p", $ProjectName, "--project-directory", $root, "--env-file", $resolvedEnv, "-f", (Join-Path $root "docker-compose.yml"))
+    $compose = @("compose", "-p", $project, "--project-directory", $root, "--env-file", $sample, "-f", (Join-Path $root "docker-compose.yml"))
     if ($Model -eq "OpenRouter") { $compose += @("-f", (Join-Path $root "docker-compose.openrouter.yml")) }
+    $compose += @("-f", (Join-Path $PSScriptRoot "docker-compose.ai-verification.yml"))
 
     # ── Build + start ────────────────────────────────────────────────────────────
     if ($SkipBuild) { Write-Step "skipping image builds" } else { Build-Images }
+    Write-Step "provisioning disposable project $project"
+    $startedProject = $true
+    $result = Invoke-Native "docker" ($compose + @("up", "-d", "--no-build", "kafka-init", "mongo", "redis", "consul"))
+    if ($result.Code -ne 0) { throw "Could not start isolated infrastructure. Docker Compose must support !override (v2.24.4+)." }
+    Wait-Init "kafka-init" $ReadyTimeoutSeconds
+    $result = Invoke-Native "docker" @("exec", (Get-ServiceContainer "kafka"), "kafka-topics", "--list", "--bootstrap-server", "kafka:29092") -Quiet
+    if ($result.Code -ne 0 -or "user-events" -cnotin $result.Output -or "payment-results" -cnotin $result.Output) {
+        throw "Kafka did not provision the user and payment-result topics in $project."
+    }
+    if ($Model -eq "Ollama") {
+        $result = Invoke-Native "docker" ($compose + @("up", "-d", "--no-build", "ollama-init"))
+        if ($result.Code -ne 0) { throw "Could not start isolated Ollama." }
+        Wait-Init "ollama-init" ([Math]::Max($ReadyTimeoutSeconds, 900))
+    }
     $runStart = (Get-Date).ToUniversalTime()
-    Write-Step "starting missing infrastructure"
-    # --no-recreate starts stopped/missing containers without touching running ones.
-    $result = Invoke-Native "docker" ($compose + @("up", "-d", "--no-build", "--no-recreate"))
-    if ($result.Code -ne 0) { throw "docker compose up (infrastructure) failed." }
-    Write-Step "recreating changed services: $($services.Keys -join ', ')"
+    Write-Step "starting isolated services: $($services.Keys -join ', ')"
     $result = Invoke-Native "docker" ($compose + @("up", "-d", "--no-build", "--no-deps") + @($services.Keys))
     if ($result.Code -ne 0) { throw "docker compose up failed." }
 
     $containers = foreach ($name in $services.Keys) {
-        $id = (Invoke-Native "docker" ($compose + @("ps", "-q", $name)) -Quiet).Output | Select-Object -First 1
-        if (-not $id) { throw "No running container for $name." }
-        "$name=$id"
+        "$name=$(Get-ServiceContainer $name)"
     }
 
     # ── Run ──────────────────────────────────────────────────────────────────────
@@ -193,6 +234,8 @@ try {
         "--run-id", $runId,
         "--run-start", $runStart.ToString("o"),
         "--containers", ($containers -join ";"),
+        "--isolated-project", $project,
+        "--mongo-container", (Get-ServiceContainer "mongo"),
         "--scenarios", (Join-Path $root "evaluation\assistant\scenarios.v1.json"),
         "--allowlist", (Join-Path $root "evaluation\assistant\log-allowlist.json"),
         "--max-spend-usd", $MaxSpendUsd.ToString([System.Globalization.CultureInfo]::InvariantCulture),
@@ -230,6 +273,20 @@ catch {
     }
 }
 finally {
-    if ($null -ne $lock) { $lock.Dispose() }
+    try {
+        if ($startedProject) {
+            $result = Invoke-Native "docker" ($compose + @("down", "--volumes", "--remove-orphans"))
+            if ($result.Code -ne 0) {
+                Write-Step "BLOCKED: could not remove isolated project $project."
+                $exitCode = 2
+            }
+        }
+    }
+    finally {
+        foreach ($key in $originalEnvironment.Keys) {
+            [Environment]::SetEnvironmentVariable($key, $originalEnvironment[$key], "Process")
+        }
+        if ($null -ne $lock) { $lock.Dispose() }
+    }
 }
 exit $exitCode

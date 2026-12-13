@@ -339,8 +339,15 @@ or JEV-09's warm end-to-end latency/baseline measurement. Deterministic JEV-09
 coverage separately verifies metadata refreshes affecting subsequent decisions,
 no-search ambiguity handling, preserved hard filters and grounded responses.
 
+Run `scripts\verify-ai-assistant.ps1` for live verification. It defaults to
+local Ollama and requires Docker Compose v2.24.4 or newer. It creates a disposable
+project, loopback ports and data volumes, then removes them on exit without
+using the app `.env` or writing into the running app. Do not invoke the runner
+against your application. Hosted verification requires explicit `-Model OpenRouter`
+and an approved key/model supplied in the process environment or with `-EnvFile`.
+
 The live verifier seeds Chicago carpenter and plumber profiles through the
-marketplace application APIs. In `ai.chat.summary`, legacy search records
+isolated marketplace application APIs. In `ai.chat.summary`, legacy search records
 `results` for a usable tool response, even an empty list, and `unavailable`
 for a tool failure or unusable response. The outcome alone does not establish
 that a search found a provider; the verifier checks mentions separately.
