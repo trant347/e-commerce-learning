@@ -9,6 +9,7 @@ using ai_assistant_service.Services.ChatModels;
 using ai_assistant_service.Services.Clients;
 using ai_assistant_service.Services.Contracts;
 using ai_assistant_service.Services.Mcp;
+using ai_assistant_service.Services.Telemetry;
 using ai_assistant_service.Services.Tools;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Logging;
@@ -147,6 +148,45 @@ public partial class CategoryFirstIntegrationTests
         Assert.Empty(response.Sources);
         Assert.Empty(response.Mentions);
         Assert.False(string.IsNullOrWhiteSpace(response.Answer));
+    }
+
+    [Theory]
+    [InlineData("carpentry", "results", null)]
+    [InlineData("decision:needs_clarification", "needs_clarification", "Category")]
+    public async Task ChatSummaryLog_RecordsSearchOutcomeAndCatalogCategoryWithoutValues(
+        string decision, string expectedOutcome, string? expectedReason)
+    {
+        var logger = new CaptureLogger();
+        var model = new RecordingChat(round => Answer(round == 1 ? Filters : "Found Alice."));
+        var jev = new RecordingJev(_ => Resolved(decision));
+        var search = new RecordingTool("search_task_masters", """[{"id":"tm-1","name":"Alice"}]""");
+
+        await Service(model, jev, search, logger: logger, onDemandSearchEnabled: false).ChatAsync(
+            new ChatRequest { Message = "Find a carpenter in Chicago, IL under $50/hour, preferably rated 4.5 stars" },
+            Context, CancellationToken.None);
+
+        var entry = Assert.Single(logger.Entries, entry =>
+            entry.StartsWith(ChatRequestSummary.EventName + " ", StringComparison.Ordinal));
+        Assert.DoesNotContain("Chicago", entry, StringComparison.Ordinal);
+        using var summary = JsonDocument.Parse(entry[(ChatRequestSummary.EventName.Length + 1)..]);
+        var root = summary.RootElement;
+        Assert.Equal("eager", root.GetProperty("searchFlow").GetString());
+        Assert.Equal(expectedOutcome, root.GetProperty("searchOutcome").GetString());
+        Assert.Equal(expectedReason,
+            root.TryGetProperty("clarificationReason", out var reason) ? reason.GetString() : null);
+        var tools = root.GetProperty("tools").EnumerateArray().ToArray();
+        if (expectedOutcome != "results")
+        {
+            Assert.Empty(tools);
+            return;
+        }
+        var call = Assert.Single(tools);
+        Assert.Equal("search_task_masters", call.GetProperty("name").GetString());
+        Assert.Equal("carpentry", call.GetProperty("category").GetString());
+        var keys = call.GetProperty("argumentKeys").EnumerateArray().Select(key => key.GetString()).ToArray();
+        Assert.Contains("category", keys);
+        Assert.Contains("location", keys);
+        Assert.Equal(1, root.GetProperty("mentionCount").GetInt32());
     }
 
     [Fact]

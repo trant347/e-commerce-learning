@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "description": "Regular expressions for known, harmless error-level log lines. A pattern here hides a line from the live verification error scan for every run, so add one only with human approval and a reason.",
+  "patterns": [
+    {
+      "pattern": "HttpExporter\\s+:\\s+Failed to export (spans|metrics|logs)\\.",
+      "reason": "Spring services keep an OTLP exporter configured, but the default Compose stack runs no otel-collector (its service is commented out), so exports time out. Remove this entry when a collector is added."
+    }
+  ]
+}

@@ -1,8 +1,10 @@
+using System.Diagnostics;
 using System.Text.Json;
 using ai_assistant_service.Configuration;
 using ai_assistant_service.Contracts;
 using ai_assistant_service.Services;
 using ai_assistant_service.Services.Contracts;
+using ai_assistant_service.Services.Telemetry;
 using ai_assistant_service.Services.Tools;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -491,6 +493,77 @@ public class AiAssistantServiceTests
                     StringComparison.OrdinalIgnoreCase) == true);
     }
 
+    [Theory]
+    [InlineData("plumbing", "plumbing")]
+    [InlineData("sentinel-category", ChatRequestSummary.UnrecognizedCategory)]
+    public async Task SummaryLog_CorrelatesTraceAndRecordsOnlyToolMetadata(
+        string category, string expectedCategory)
+    {
+        var logger = new RecordingLogger<AiAssistantService>();
+        var tool = new RecordingTool(
+            "search_task_masters",
+            """[{"id":"sentinel-result-id","name":"sentinel-result-name"}]""",
+            schema: new
+            {
+                type = "object",
+                properties = new
+                {
+                    category = new { type = "string", @enum = new[] { "plumbing" } },
+                    location = new { type = "string" }
+                }
+            });
+        var client = new RecordingClient((round, _) => Task.FromResult(round == 1
+            ? Calls(Call(
+                "call",
+                tool.Name,
+                $$"""{"category":"{{category}}","location":"sentinel-location","sentinel_argument_key":"x"}"""))
+            : Answer("sentinel-completion")));
+        var (service, _) = Service(client, [tool], logger);
+        using var activity = new Activity("verification-request").Start();
+
+        await service.ChatAsync(
+            new ChatRequest { Message = "sentinel-prompt" }, Context, CancellationToken.None);
+
+        var entry = Assert.Single(logger.Entries, entry =>
+            entry.Message.StartsWith(ChatRequestSummary.EventName + " ", StringComparison.Ordinal));
+        Assert.Equal(LogLevel.Information, entry.Level);
+        Assert.DoesNotContain("sentinel", entry.Message, StringComparison.OrdinalIgnoreCase);
+        using var summary = JsonDocument.Parse(entry.Message[(ChatRequestSummary.EventName.Length + 1)..]);
+        var root = summary.RootElement;
+        Assert.Equal(activity.TraceId.ToHexString(), root.GetProperty("traceId").GetString());
+        Assert.Equal("success", root.GetProperty("outcome").GetString());
+        Assert.Equal("legacy", root.GetProperty("searchFlow").GetString());
+        Assert.Equal(2, root.GetProperty("rounds").GetInt32());
+        Assert.False(root.GetProperty("roundLimitReached").GetBoolean());
+        Assert.Equal(1, root.GetProperty("mentionCount").GetInt32());
+        Assert.Equal(["search_task_masters"],
+            root.GetProperty("registeredTools").EnumerateArray().Select(value => value.GetString()));
+        var call = Assert.Single(root.GetProperty("tools").EnumerateArray());
+        Assert.Equal("search_task_masters", call.GetProperty("name").GetString());
+        Assert.Equal("success", call.GetProperty("outcome").GetString());
+        Assert.Equal(["category", "location"],
+            call.GetProperty("argumentKeys").EnumerateArray().Select(value => value.GetString()));
+        Assert.Equal(expectedCategory, call.GetProperty("category").GetString());
+    }
+
+    [Fact]
+    public async Task SummaryLog_IsWrittenForHandledModelFailures()
+    {
+        var logger = new RecordingLogger<AiAssistantService>();
+        var client = new RecordingClient((_, _) =>
+            throw new ChatModelException(ChatModelFailureCategory.ProtocolError));
+        var (service, _) = Service(client, [], logger);
+
+        await service.ChatAsync(new ChatRequest { Message = "hello" }, Context, CancellationToken.None);
+
+        var entry = Assert.Single(logger.Entries, entry =>
+            entry.Message.StartsWith(ChatRequestSummary.EventName + " ", StringComparison.Ordinal));
+        using var summary = JsonDocument.Parse(entry.Message[(ChatRequestSummary.EventName.Length + 1)..]);
+        Assert.Equal("failure", summary.RootElement.GetProperty("outcome").GetString());
+        Assert.Equal("ProtocolError", summary.RootElement.GetProperty("errorType").GetString());
+        Assert.Empty(summary.RootElement.GetProperty("tools").EnumerateArray());
+    }
+
     private static readonly ToolExecutionContext Context = new("alice", ["calendar.read"], "correlation-1");
 
     private static (AiAssistantService, Mock<ITaskChatModelResolver>) Service(
@@ -564,12 +637,13 @@ public class AiAssistantServiceTests
     }
 
     private sealed class RecordingTool(
-        string name, string result, Func<CancellationToken, Task<string>>? execute = null) : IToolDefinition
+        string name, string result, Func<CancellationToken, Task<string>>? execute = null,
+        object? schema = null) : IToolDefinition
     {
         public string Name => name;
         public string Result => result;
         public string Description => "test tool";
-        public object ParametersSchema => new { type = "object" };
+        public object ParametersSchema => schema ?? new { type = "object" };
         public int CallCount { get; private set; }
         public ToolExecutionContext? LastContext { get; private set; }
         public IReadOnlyDictionary<string, string>? LastArgs { get; private set; }
