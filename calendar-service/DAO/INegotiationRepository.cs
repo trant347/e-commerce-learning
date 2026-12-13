@@ -30,5 +30,10 @@ namespace calendar_service.Services.DAO
         /// <summary>Returns non-terminal negotiations whose current offer expires at or before cutoffUtc.</summary>
         Task<List<Negotiation>> FindDueForExpirationAsync(
             DateTime cutoffUtc, CancellationToken cancellationToken = default);
+
+        /// <summary>Atomically marks a negotiation EXPIRED only if its version and status still match and it is due at cutoffUtc; otherwise returns null.</summary>
+        Task<Negotiation?> TryExpireAsync(
+            string id, int expectedOfferVersion, string expectedStatus, DateTime cutoffUtc,
+            CancellationToken cancellationToken = default);
     }
 }

@@ -183,6 +183,22 @@ namespace calendar_service.Services.Implementation
             TransitionAsync(id, callerUsername, expectedOfferVersion, expectedStatus,
                 NegotiationAction.Cancel, null, cancellationToken);
 
+        public async Task<Negotiation> ExpireAsync(
+            string id, int expectedOfferVersion, string expectedStatus, DateTime cutoffUtc,
+            CancellationToken cancellationToken = default)
+        {
+            if (cutoffUtc.Kind != DateTimeKind.Utc)
+                throw Invalid("The expiration cutoff must be a UTC time.");
+
+            var negotiation = await repository.GetByIdAsync(id, cancellationToken)
+                ?? throw new NegotiationDomainException(NegotiationError.NotFound, "Negotiation could not be found.");
+            NegotiationTransitionRules.EvaluateExpiration(negotiation, expectedOfferVersion, expectedStatus, cutoffUtc);
+
+            var updated = await repository.TryExpireAsync(
+                negotiation.Id, expectedOfferVersion, expectedStatus, cutoffUtc, cancellationToken);
+            return updated ?? await ThrowLostRaceAsync(negotiation.Id, cancellationToken);
+        }
+
         /// <summary>Status-only transitions; offer history and version never change.</summary>
         private async Task<Negotiation> TransitionAsync(
             string id, string? callerUsername, int expectedOfferVersion, string expectedStatus,

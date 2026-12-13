@@ -6,6 +6,15 @@ namespace calendar_service.Services.DAO
 {
     public sealed class NegotiationRepository : INegotiationRepository
     {
+        private static readonly string[] OpenStatuses =
+        {
+            Negotiation.StatusDraft,
+            Negotiation.StatusAwaitingRequesterApproval,
+            Negotiation.StatusOffered,
+            Negotiation.StatusCountered,
+            Negotiation.StatusAgreed
+        };
+
         private readonly IMongoCollection<Negotiation> _collection;
 
         public NegotiationRepository(IMongoDBService database)
@@ -98,7 +107,7 @@ namespace calendar_service.Services.DAO
         public Task<Negotiation?> TryUpdateStatusAsync(
             string id, int expectedOfferVersion, string expectedStatus,
             string newStatus, CancellationToken cancellationToken = default) =>
-            TryUpdateStateAsync(id, expectedOfferVersion, expectedStatus, newStatus, null, cancellationToken);
+            TryUpdateStateAsync(id, expectedOfferVersion, expectedStatus, newStatus, null, null, cancellationToken);
 
         public Task<Negotiation?> TryUpdateStatusAndExpirationAsync(
             string id, int expectedOfferVersion, string expectedStatus,
@@ -106,12 +115,24 @@ namespace calendar_service.Services.DAO
         {
             if (newExpiresAtUtc.Kind != DateTimeKind.Utc)
                 throw new ArgumentException("The new expiration must be a UTC time.", nameof(newExpiresAtUtc));
-            return TryUpdateStateAsync(id, expectedOfferVersion, expectedStatus, newStatus, newExpiresAtUtc, cancellationToken);
+            return TryUpdateStateAsync(id, expectedOfferVersion, expectedStatus, newStatus, newExpiresAtUtc, null, cancellationToken);
+        }
+
+        public Task<Negotiation?> TryExpireAsync(
+            string id, int expectedOfferVersion, string expectedStatus, DateTime cutoffUtc,
+            CancellationToken cancellationToken = default)
+        {
+            if (cutoffUtc.Kind != DateTimeKind.Utc)
+                throw new ArgumentException("The expiration cutoff must be a UTC time.", nameof(cutoffUtc));
+            if (!OpenStatuses.Contains(expectedStatus))
+                throw new ArgumentException("Only an open negotiation can expire.", nameof(expectedStatus));
+            return TryUpdateStateAsync(
+                id, expectedOfferVersion, expectedStatus, Negotiation.StatusExpired, null, cutoffUtc, cancellationToken);
         }
 
         private async Task<Negotiation?> TryUpdateStateAsync(
             string id, int expectedOfferVersion, string expectedStatus,
-            string newStatus, DateTime? newExpiresAtUtc, CancellationToken cancellationToken)
+            string newStatus, DateTime? newExpiresAtUtc, DateTime? dueAtOrBeforeUtc, CancellationToken cancellationToken)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(expectedStatus);
             ArgumentException.ThrowIfNullOrWhiteSpace(newStatus);
@@ -126,6 +147,8 @@ namespace calendar_service.Services.DAO
             var match = filter.Eq(n => n.Id, id)
                 & filter.Eq(n => n.CurrentOfferVersion, expectedOfferVersion)
                 & filter.Eq(n => n.Status, expectedStatus);
+            if (dueAtOrBeforeUtc is { } cutoff)
+                match &= filter.Lte(n => n.ExpiresAt, cutoff);
             var update = Builders<Negotiation>.Update
                 .Set(n => n.Status, newStatus)
                 .Set(n => n.UpdatedAt, DateTime.UtcNow);
@@ -160,14 +183,7 @@ namespace calendar_service.Services.DAO
             DateTime cutoffUtc, CancellationToken cancellationToken = default)
         {
             var filter = Builders<Negotiation>.Filter;
-            var due = filter.In(n => n.Status, new[]
-                {
-                    Negotiation.StatusDraft,
-                    Negotiation.StatusAwaitingRequesterApproval,
-                    Negotiation.StatusOffered,
-                    Negotiation.StatusCountered,
-                    Negotiation.StatusAgreed
-                })
+            var due = filter.In(n => n.Status, OpenStatuses)
                 & filter.Lte(n => n.ExpiresAt, cutoffUtc);
 
             return _collection.Find(due)

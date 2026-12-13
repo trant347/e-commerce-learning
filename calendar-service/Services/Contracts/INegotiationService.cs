@@ -66,6 +66,14 @@ namespace calendar_service.Services.Contracts
             string id, string? callerUsername, int expectedOfferVersion, string expectedStatus,
             CancellationToken cancellationToken = default);
 
+        /// <summary>
+        /// System-only: marks an open negotiation EXPIRED if it is still at the expected version and status
+        /// and due at the UTC cutoff. Not exposed to participants.
+        /// </summary>
+        Task<Negotiation> ExpireAsync(
+            string id, int expectedOfferVersion, string expectedStatus, DateTime cutoffUtc,
+            CancellationToken cancellationToken = default);
+
         Task<Negotiation> GetAsync(string id, string? callerUsername, CancellationToken cancellationToken = default);
         Task<List<Negotiation>> ListForRequesterAsync(string? callerUsername, CancellationToken cancellationToken = default);
         Task<List<Negotiation>> ListForTaskMasterAsync(string? callerUsername, CancellationToken cancellationToken = default);

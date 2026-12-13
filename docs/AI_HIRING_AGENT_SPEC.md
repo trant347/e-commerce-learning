@@ -461,6 +461,10 @@ advance the version, and the sixth offer remains actionable. Accept and send
 re-check occupied bookings for the current offer's slot without reserving it or
 creating a booking; decline and cancel do not depend on availability. A lost
 same-version race returns `StaleWrite` with the latest version and status.
+System expiration is not a participant action: it applies only at the expected
+version and status and only while the negotiation is still due at the supplied
+UTC cutoff, sets `EXPIRED` without changing offer history, and cannot reopen an
+expired negotiation or affect one that was sent, revised, or otherwise moved on.
 
 ---
 

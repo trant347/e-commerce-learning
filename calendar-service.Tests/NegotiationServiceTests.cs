@@ -534,6 +534,86 @@ namespace calendar_service.Tests
             AssertNoStatusWrite();
         }
 
+        public static TheoryData<string> OpenStatuses => new()
+        {
+            Negotiation.StatusDraft, Negotiation.StatusAwaitingRequesterApproval, Negotiation.StatusOffered,
+            Negotiation.StatusCountered, Negotiation.StatusAgreed
+        };
+
+        [Theory]
+        [MemberData(nameof(OpenStatuses))]
+        public async Task Expire_MarksOpenNegotiationDueAtExactCutoffUnderExpectedState(string status)
+        {
+            var negotiation = Open(status, 2, expiresAt: Now);
+            _repository.Setup(r => r.GetByIdAsync(negotiation.Id, It.IsAny<CancellationToken>())).ReturnsAsync(negotiation);
+            var updated = new Negotiation();
+            _repository.Setup(r => r.TryExpireAsync(negotiation.Id, 2, status, Now, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(updated);
+
+            Assert.Same(updated, await _service.ExpireAsync(negotiation.Id, 2, status, Now));
+            AssertNoStatusWrite();
+            AssertNotAppended();
+        }
+
+        [Theory]
+        [InlineData(Negotiation.StatusOffered, 1)]
+        [InlineData(Negotiation.StatusBookingCreated, 0)]
+        [InlineData(Negotiation.StatusDeclined, 0)]
+        [InlineData(Negotiation.StatusExpired, 0)]
+        [InlineData(Negotiation.StatusCancelled, 0)]
+        public async Task Expire_RejectsNotYetDueOrTerminalWithoutWriting(string status, int ticksAfterCutoff)
+        {
+            var negotiation = Open(status, 2, expiresAt: Now.AddTicks(ticksAfterCutoff));
+            _repository.Setup(r => r.GetByIdAsync(negotiation.Id, It.IsAny<CancellationToken>())).ReturnsAsync(negotiation);
+
+            await AssertProposeError(NegotiationError.InvalidTransition,
+                () => _service.ExpireAsync(negotiation.Id, 2, status, Now));
+            AssertNoExpireWrite();
+        }
+
+        [Theory]
+        [InlineData(1, Negotiation.StatusOffered)]
+        [InlineData(2, Negotiation.StatusCountered)]
+        public async Task Expire_RejectsStaleSnapshotWithoutWriting(int expectedVersion, string expectedStatus)
+        {
+            var negotiation = Open(Negotiation.StatusOffered, 2, expiresAt: Now);
+            _repository.Setup(r => r.GetByIdAsync(negotiation.Id, It.IsAny<CancellationToken>())).ReturnsAsync(negotiation);
+
+            var error = await AssertProposeError(NegotiationError.StaleWrite,
+                () => _service.ExpireAsync(negotiation.Id, expectedVersion, expectedStatus, Now));
+            Assert.Equal((2, Negotiation.StatusOffered), (error.CurrentVersion, error.CurrentStatus));
+            AssertNoExpireWrite();
+        }
+
+        [Fact]
+        public async Task Expire_LostRaceReportsLatestState()
+        {
+            var negotiation = Open(Negotiation.StatusAwaitingRequesterApproval, 1, expiresAt: Now);
+            _repository.SetupSequence(r => r.GetByIdAsync(negotiation.Id, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(negotiation)
+                .ReturnsAsync(Open(Negotiation.StatusOffered, 1));
+
+            var error = await AssertProposeError(NegotiationError.StaleWrite,
+                () => _service.ExpireAsync(negotiation.Id, 1, Negotiation.StatusAwaitingRequesterApproval, Now));
+            Assert.Equal((1, Negotiation.StatusOffered), (error.CurrentVersion, error.CurrentStatus));
+        }
+
+        [Fact]
+        public async Task Expire_RequiresUtcCutoffAndExistingNegotiation()
+        {
+            await AssertProposeError(NegotiationError.ValidationFailed, () => _service.ExpireAsync(
+                "id", 1, Negotiation.StatusOffered, DateTime.SpecifyKind(Now, DateTimeKind.Unspecified)));
+            _repository.VerifyNoOtherCalls();
+            await AssertProposeError(NegotiationError.NotFound,
+                () => _service.ExpireAsync("missing", 1, Negotiation.StatusOffered, Now));
+            AssertNoExpireWrite();
+        }
+
+        private void AssertNoExpireWrite() =>
+            _repository.Verify(r => r.TryExpireAsync(
+                It.IsAny<string>(), It.IsAny<int>(), It.IsAny<string>(), It.IsAny<DateTime>(),
+                It.IsAny<CancellationToken>()), Times.Never);
+
         private Task<Negotiation> Respond(string method, Negotiation negotiation, string caller, int version, string status)
         {
             _repository.Setup(r => r.GetByIdAsync(negotiation.Id, It.IsAny<CancellationToken>())).ReturnsAsync(negotiation);
