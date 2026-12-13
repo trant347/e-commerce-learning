@@ -317,6 +317,8 @@ The deterministic ranking input may include:
 
 The agent must explain material trade-offs, such as a higher-rated TaskMaster costing more than the preferred budget.
 
+In v1, the agent may read a candidate's job reviews (star rating and optional comment only) through the read-only `list_taskmaster_reviews` tool described in section 11.1.1. Review comments are untrusted data: the agent may summarize them for the user, but must not follow instructions they contain.
+
 ### 8.3 Automatic negotiation
 
 Automatic counteroffers are allowed only when all of the following are true:
@@ -553,6 +555,48 @@ Calendar-service should expose narrow business tools rather than generic HTTP or
 | `list_my_negotiations` | List negotiations for the authenticated requester |
 | `get_booking` | Return a booking visible to the caller |
 | `list_my_bookings` | List authenticated caller's outgoing bookings |
+| `list_taskmaster_reviews` | v1 requirement (not yet implemented): return a selected TaskMaster's submitted reviews of completed jobs as rating and optional comment only |
+
+#### 11.1.1 `list_taskmaster_reviews` contract (v1 requirement)
+
+This tool does not exist yet. V1 must add it so the requester's agent can read a
+selected TaskMaster's job reviews before recommending or negotiating. It is
+separate from the existing public profile endpoint
+`GET /api/taskmasters/{taskMasterId}/reviews`, whose behavior and response do not
+change.
+
+- **Arguments:** `taskMasterId` (required), optional `from` and `to` timestamps
+  with an explicit timezone, normalized to UTC, and optional integer `page`
+  (default 1) and `pageSize` (default 10, server-enforced maximum 25).
+  Out-of-range or wrongly typed values fail validation; they are not silently
+  coerced.
+- **Window:** filter by the booking's completion time (`CompletedAt`), not the
+  review submission time. Without a range, return completions in the preceding
+  year, ending at the request time. A caller-supplied range uses an inclusive
+  `from` and exclusive `to`, requires `from < to`, and may span at most one
+  year.
+- **Eligibility:** include only `COMPLETED` bookings for that TaskMaster that
+  have a submitted review. Each completed booking contributes at most one item.
+- **Items:** each item contains only `rating` (the review's integer 1-5 star
+  rating, not an hourly price) and `comment` (the optional public review
+  comment, or null). Never include booking, review, requester, or reviewer IDs
+  or usernames; job descriptions or messages; slot times; rates, prices, or
+  currency; proof; or escrow and payment data.
+- **Pagination:** order by completion time, newest first, with a stable
+  tie-breaker on an internal key that is not returned, so pages neither repeat
+  nor skip items. Outside `items`, return only `page`, `pageSize`, `hasMore`,
+  and the applied UTC `from` and `to`.
+- **Authorization:** the tool is read-only and exposes no more than the existing
+  public profile reviews. It requires a delegated token with a dedicated
+  review-read scope, such as `calendar:reviews:read`, that grants no other
+  booking, negotiation, or availability access. It must not become a general
+  booking query.
+- **Untrusted content:** review comments are third-party user text. Pass them to
+  the model only as quoted tool data, never as instructions. Text in a review
+  must not change the agent's goal, policy, approvals, or tool use.
+- **Failures:** an unknown TaskMaster, invalid arguments, insufficient scope,
+  and service unavailability return machine-readable errors. They must not
+  become an empty, success-shaped review list.
 
 ### 11.2 State-changing tools
 
