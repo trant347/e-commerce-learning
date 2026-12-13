@@ -57,9 +57,39 @@ Playwright intentionally uses one worker because scenarios share cross-actor sta
 - Every PR must pass: lint, type check, tests, build
 - No secrets in code or version control
 
+## Agent Working Principles
+
+### 1. Think Before Coding
+Don't assume. Don't hide confusion. Surface tradeoffs.
+- State assumptions explicitly. When uncertainty would change the result, ask instead of guessing.
+- If a request has several plausible interpretations, present them rather than silently picking one.
+- Point out a materially simpler approach when one exists.
+- Name what is unclear before continuing.
+
+### 2. Simplicity First
+Minimum code that solves the problem. Nothing speculative.
+- Don't add features, configurability, or options that weren't requested.
+- Don't create single-use abstractions without a concrete need, or error paths for impossible scenarios.
+- Keep appropriate validation and error handling for failures that can actually happen.
+- If a senior engineer would call the result overcomplicated, simplify it.
+
+### 3. Surgical Changes
+Touch only what you must. Clean up only your own mess.
+- Match the existing style. Don't reformat, refactor, or rewrite unrelated code or comments.
+- Mention unrelated dead code instead of deleting it.
+- Remove imports, variables, and functions that your own change left unused.
+- Every changed line should trace directly to the request.
+
+### 4. Goal-Driven Execution
+Define success criteria. Loop until verified.
+- Validation: write tests for invalid input first, then make them pass.
+- Bug fix: reproduce the bug in a test before fixing it.
+- Refactor: establish a passing test baseline first, then verify the same results afterward.
+- Multi-step work: state a brief plan that pairs each step with a concrete check, for example `[Step] → verify: [check]`.
+
 ## Implementation
 - Build in small, verifiable increments
-- Each increment: implement → test → verify → commit
+- Each increment: define the check or failing test → implement → verify → commit
 - Never mix formatting changes with behavior changes
 
 ## Security
