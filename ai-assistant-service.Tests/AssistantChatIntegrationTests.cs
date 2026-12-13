@@ -54,7 +54,7 @@ public class AssistantChatIntegrationTests
         var response = await assistant.ChatAsync(request, executionContext, CancellationToken.None);
 
         Assert.Equal("Found Alice.", response.Answer);
-        Assert.Equal("qwen3:8b", response.Model);
+        Assert.Equal("qwen3.5:9b", response.Model);
         Assert.Equal(["search_task_masters"], response.Sources);
         Assert.Equal("Alice", Assert.Single(response.Mentions).Name);
         Assert.Same(executionContext, tool.Context);
@@ -78,7 +78,7 @@ public class AssistantChatIntegrationTests
         foreach (var body in handler.Bodies)
         {
             using var parsed = JsonDocument.Parse(body);
-            Assert.Equal("qwen3:8b", parsed.RootElement.GetProperty("model").GetString());
+            Assert.Equal("qwen3.5:9b", parsed.RootElement.GetProperty("model").GetString());
             Assert.Equal(1024, parsed.RootElement.GetProperty("options").GetProperty("num_predict").GetInt32());
             Assert.Single(parsed.RootElement.GetProperty("tools").EnumerateArray());
         }

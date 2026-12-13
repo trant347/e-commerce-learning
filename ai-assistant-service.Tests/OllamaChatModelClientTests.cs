@@ -6,6 +6,7 @@ using ai_assistant_service.Services.Clients;
 using ai_assistant_service.Services.Contracts;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Xunit;
 
 namespace ai_assistant_service.Tests;
@@ -143,6 +144,54 @@ public class OllamaChatModelClientTests
         Assert.Equal(ChatModelFailureCategory.ProtocolError, exception.Category);
         Assert.Single(handler.Bodies);
         Assert.Null(exception.InnerException);
+    }
+
+    [Theory]
+    [InlineData("sentinel-private-payload", "InvalidResponseJson")]
+    [InlineData("""{"done":true,"done_reason":"length","message":{"role":"assistant","content":"sentinel-private-payload"}}""", "TruncatedResponse")]
+    [InlineData("""{"done":true,"done_reason":"stop","message":{"role":"assistant","content":"","thinking":"sentinel-private-payload"}}""", "EmptyAssistantOutput")]
+    [InlineData("""{"message":{"role":"assistant","content":"{\"name\":\"search\",\"arguments\":sentinel-private-payload}"}}""", "InvalidInlineToolJson")]
+    [InlineData("""{"message":{"role":"assistant","tool_calls":[{"function":{"name":"sentinel-private-payload","arguments":{}}}]}}""", "UnrecognizedToolName")]
+    [InlineData("""{"message":{"role":"assistant","tool_calls":[{"function":{"name":"search","arguments":"sentinel-private-payload"}}]}}""", "InvalidToolArguments")]
+    public async Task ProtocolErrors_LogOnlyFixedReasonAndStatus(string body, string reason)
+    {
+        using var handler = new CapturingHandler(_ => Reply(body));
+        using var http = Http(handler);
+        using var provider = ProviderWithLogger(http, out var logger);
+        var adapter = provider.GetRequiredService<OllamaChatModelClient>();
+
+        var exception = await Assert.ThrowsAsync<ChatModelException>(() =>
+            adapter.ChatAsync(Request(), CancellationToken.None));
+
+        Assert.Equal(ChatModelFailureCategory.ProtocolError, exception.Category);
+        Assert.Equal(200, exception.Metadata.HttpStatusCode);
+        Assert.Null(exception.InnerException);
+        Assert.Single(handler.Bodies);
+        var entry = Assert.Single(logger.Entries);
+        Assert.Equal(LogLevel.Warning, entry.Level);
+        Assert.Equal(reason, entry.Fields["Reason"]?.ToString());
+        Assert.Equal(200, entry.Fields["Status"]);
+        Assert.Null(entry.Exception);
+        Assert.DoesNotContain("sentinel-private-payload", entry.Message);
+        Assert.DoesNotContain(entry.Fields.Values, value =>
+            value?.ToString()?.Contains("sentinel-private-payload", StringComparison.Ordinal) == true);
+    }
+
+    [Fact]
+    public async Task ToolOnlyResponse_WithEmptyContent_SucceedsWithoutDiagnosticWarning()
+    {
+        using var handler = new CapturingHandler(_ => Reply("""
+            {"done":true,"done_reason":"stop","message":{"role":"assistant","content":"",
+              "tool_calls":[{"id":"call-1","function":{"name":"search","arguments":{}}}]}}
+            """));
+        using var http = Http(handler);
+        using var provider = ProviderWithLogger(http, out var logger);
+        var adapter = provider.GetRequiredService<OllamaChatModelClient>();
+
+        var response = await adapter.ChatAsync(Request(), CancellationToken.None);
+
+        Assert.Equal("search", Assert.Single(response.Message.ToolCalls!).Name);
+        Assert.Empty(logger.Entries);
     }
 
     [Theory]
@@ -351,6 +400,31 @@ public class OllamaChatModelClientTests
 
     private static HttpClient Http(HttpMessageHandler handler) =>
         new(handler) { BaseAddress = new Uri("http://ollama-test:11434") };
+
+    private static ServiceProvider ProviderWithLogger(HttpClient http, out ProtocolLogger logger)
+    {
+        logger = new ProtocolLogger();
+        return new ServiceCollection()
+            .AddSingleton(http)
+            .AddSingleton<ILogger<OllamaChatModelClient>>(logger)
+            .AddTransient<OllamaChatModelClient>()
+            .BuildServiceProvider();
+    }
+
+    private sealed class ProtocolLogger : ILogger<OllamaChatModelClient>
+    {
+        public List<(LogLevel Level, string Message, Dictionary<string, object?> Fields, Exception? Exception)> Entries { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+        public void Log<TState>(
+            LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            var fields = Assert.IsAssignableFrom<IEnumerable<KeyValuePair<string, object?>>>(state);
+            Entries.Add((logLevel, formatter(state, exception), fields.ToDictionary(), exception));
+        }
+    }
 
     private sealed class CapturingHandler(Func<int, HttpResponseMessage> respond) : HttpMessageHandler
     {

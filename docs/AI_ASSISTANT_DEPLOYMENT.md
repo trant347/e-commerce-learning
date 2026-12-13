@@ -172,15 +172,32 @@ assistant does not switch the running configuration.
 
 ## Recipe 1: All-Ollama (default)
 
-`docker-compose.yml` maps `chat` to `qwen3:8b` on the bundled `ollama` service,
+`docker-compose.yml` maps `chat` to [`qwen3.5:9b`](https://ollama.com/library/qwen3.5:9b)
+on the bundled `ollama` service,
 with a 600 s round budget and a 3000 s request budget. `ollama-init` pulls the
-model on first start. No OpenRouter key is needed, and none is warned about.
+model on first start. Allow several GB of disk space and wait for `ollama-init`
+to exit successfully before sending chat requests. No OpenRouter key is needed.
 
 ```powershell
 docker compose config --quiet
 docker compose up -d --build
 docker compose down        # stop
 ```
+
+**Upgrading an existing local stack.** Refresh the Ollama image and pull
+the new model into the existing volume before recreating the assistant:
+
+```powershell
+docker compose pull ollama
+docker compose up -d --no-deps ollama
+docker compose exec ollama ollama pull qwen3.5:9b
+# Run only after the pull succeeds:
+docker compose up -d --build --no-deps ai-assistant-service
+```
+
+The old model remains on disk; do not delete the Ollama volume. If you run
+the assistant outside Compose, pull `qwen3.5:9b` on the Ollama server it uses
+before restarting the assistant with the updated `appsettings.json`.
 
 ## Recipe 2: OpenRouter-only
 
@@ -287,7 +304,7 @@ docker compose -f docker-compose.yml -f docker-compose.mixed.yml config --quiet
 docker compose -f docker-compose.yml -f docker-compose.mixed.yml up -d --build
 ```
 
-`ollama-init` only pulls `qwen3:8b`. Pull every other local model used by any
+`ollama-init` only pulls `qwen3.5:9b`. Pull every other local model used by any
 Ollama task yourself, because startup validation doesn't check that a model exists:
 
 ```powershell
@@ -321,6 +338,19 @@ This configuration check does not replace the operator-approved live smoke test
 or JEV-09's warm end-to-end latency/baseline measurement. Deterministic JEV-09
 coverage separately verifies metadata refreshes affecting subsequent decisions,
 no-search ambiguity handling, preserved hard filters and grounded responses.
+
+Run `scripts\verify-ai-assistant.ps1` for live verification. It defaults to
+local Ollama and requires Docker Compose v2.24.4 or newer. It creates a disposable
+project, loopback ports and data volumes, then removes them on exit without
+using the app `.env` or writing into the running app. Do not invoke the runner
+against your application. Hosted verification requires explicit `-Model OpenRouter`
+and an approved key/model supplied in the process environment or with `-EnvFile`.
+
+The live verifier seeds Chicago carpenter and plumber profiles through the
+isolated marketplace application APIs. In `ai.chat.summary`, legacy search records
+`results` for a usable tool response, even an empty list, and `unavailable`
+for a tool failure or unusable response. The outcome alone does not establish
+that a search found a provider; the verifier checks mentions separately.
 
 The October 10, 2026 JEV-09 comparison passed quality and safety gates but
 failed the latency gate: Jev p95 was 2.424 seconds versus legacy 1.689 seconds

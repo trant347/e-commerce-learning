@@ -9,11 +9,18 @@ const int Pass = 0, Fail = 1, Blocked = 2;
 string[] knownModes = ["legacy", "catalog-llm", "hybrid"];
 
 Dictionary<string, string> options;
+Dictionary<string, string> containers;
+ServiceUrls urls;
 try
 {
     options = ParseArguments(args);
+    if (options.Keys.Any(key => key.EndsWith("-url", StringComparison.OrdinalIgnoreCase)))
+        throw new BlockedException("URL overrides are not allowed; endpoints come from the isolated Compose containers.");
+    containers = ParseContainers(Required("containers"));
+    urls = await IsolatedTarget.ResolveAsync(Required("isolated-project"), containers, Required("mongo-container"));
 }
-catch (ArgumentException exception)
+catch (Exception exception) when (exception is ArgumentException or BlockedException or JsonException
+    or System.ComponentModel.Win32Exception or TimeoutException or KeyNotFoundException)
 {
     Console.Error.WriteLine(exception.Message);
     PrintUsage();
@@ -24,7 +31,6 @@ var runId = options.GetValueOrDefault("run-id") ?? DateTime.UtcNow.ToString("yyy
 var outputDirectory = Path.GetFullPath(Required("output"));
 var scenarioPath = Path.GetFullPath(options.GetValueOrDefault("scenarios") ?? Path.Combine("evaluation", "assistant", "scenarios.v1.json"));
 var allowlistPath = Path.GetFullPath(options.GetValueOrDefault("allowlist") ?? Path.Combine(Path.GetDirectoryName(scenarioPath)!, "log-allowlist.json"));
-var containers = ParseContainers(Required("containers"));
 var maxSpendUsd = double.Parse(options.GetValueOrDefault("max-spend-usd") ?? "0.50", CultureInfo.InvariantCulture);
 var latencyScale = double.Parse(options.GetValueOrDefault("latency-scale") ?? "1", CultureInfo.InvariantCulture);
 var readyTimeout = TimeSpan.FromSeconds(int.Parse(options.GetValueOrDefault("ready-timeout-seconds") ?? "300", CultureInfo.InvariantCulture));
@@ -33,19 +39,6 @@ var scenarioFilter = options.GetValueOrDefault("scenario")?.Split(',', StringSpl
 var runStart = options.TryGetValue("run-start", out var runStartText)
     ? DateTimeOffset.Parse(runStartText, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal)
     : DateTimeOffset.UtcNow;
-var urls = new ServiceUrls(
-    options.GetValueOrDefault("ai-url") ?? "http://localhost:8086",
-    options.GetValueOrDefault("auth-url") ?? "http://localhost:8081",
-    options.GetValueOrDefault("product-url") ?? "http://localhost:8080",
-    options.GetValueOrDefault("calendar-url") ?? "http://localhost:8082");
-var adminUsername = Environment.GetEnvironmentVariable("TASKMASTER_ADMIN_USERNAME") ?? "admin";
-var adminPassword = Environment.GetEnvironmentVariable("TASKMASTER_ADMIN_PASSWORD") ?? "admin";
-
-if (!containers.ContainsKey("ai-assistant-service"))
-{
-    Console.Error.WriteLine("--containers must include ai-assistant-service=<container id>.");
-    return Blocked;
-}
 
 Directory.CreateDirectory(Path.Combine(outputDirectory, "logs"));
 var startedAt = DateTimeOffset.UtcNow;
@@ -99,7 +92,7 @@ try
 
         try
         {
-            adminToken = await marketplace.AuthenticateAsync(adminUsername, adminPassword);
+            adminToken = await marketplace.AuthenticateAsync("admin", "admin");
         }
         catch (Exception exception) when (exception is InvalidOperationException or HttpRequestException)
         {
@@ -480,10 +473,12 @@ string Required(string name) =>
 static Dictionary<string, string> ParseContainers(string value) =>
     value.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
         .Select(pair => pair.Split('=', 2))
-        .ToDictionary(pair => pair[0], pair => pair[1], StringComparer.Ordinal);
+        .ToDictionary(pair => pair[0], pair => pair.Length == 2
+            ? pair[1] : throw new ArgumentException("Invalid --containers entry."), StringComparer.Ordinal);
 
 static void PrintUsage() => Console.Error.WriteLine(
-    "Usage: AiAssistantVerificationRunner --output <dir> --containers \"ai-assistant-service=<id>;product-service=<id>;...\" " +
+    "Usage: AiAssistantVerificationRunner --output <dir> --isolated-project <project> --mongo-container <id> " +
+    "--containers \"ai-assistant-service=<id>;product-service=<id>;...\" " +
     "[--scenarios <file>] [--allowlist <file>] [--run-id <id>] [--run-start <ISO time>] [--max-spend-usd 0.50] " +
     "[--repeats <n>] [--scenario <id,id>] [--latency-scale 1] [--ready-timeout-seconds 300] [--git-commit <sha>] [--git-dirty true|false]. " +
     "Normally invoked by scripts/verify-ai-assistant.ps1.");

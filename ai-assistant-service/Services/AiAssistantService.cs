@@ -490,6 +490,8 @@ public sealed class AiAssistantService : IAiAssistantService
                 var registeredTool = _toolRegistry.Get(toolName);
                 var registeredToolName = registeredTool?.Name ?? AiAssistantTelemetry.UnregisteredTool;
                 var isCalendarRead = CalendarDelegationPolicy.RequiredScope(toolName.ToLowerInvariant()) is not null;
+                var isLegacySearch = !richMode && string.Equals(
+                    registeredToolName, SearchFilterGrounding.SearchToolName, StringComparison.OrdinalIgnoreCase);
                 var summaryArgumentKeys = DeclaredArgumentKeys(registeredTool, args);
                 var summaryCategory = ModelSearchCategory(registeredTool, args, capturedCatalog);
 
@@ -506,6 +508,8 @@ public sealed class AiAssistantService : IAiAssistantService
                         cancellationToken);
                     telemetry.ToolCallCompleted(registeredToolName, succeeded: true);
                     summary.ToolCompleted(registeredToolName, summaryArgumentKeys, succeeded: true, summaryCategory);
+                    if (isLegacySearch)
+                        summary.SearchOutcome = SearchOrchestrator.SearchFailed(result) ? "unavailable" : "results";
                     if (!executedToolNames.Contains(toolName, StringComparer.Ordinal))
                         executedToolNames.Add(toolName);
                 }
@@ -533,6 +537,8 @@ public sealed class AiAssistantService : IAiAssistantService
                     hadToolExecutionFailure = true;
                     telemetry.ToolCallCompleted(registeredToolName, succeeded: false);
                     summary.ToolCompleted(registeredToolName, summaryArgumentKeys, succeeded: false, summaryCategory);
+                    if (isLegacySearch)
+                        summary.SearchOutcome = "unavailable";
                     _logger.LogError(
                         "Tool execution failed for tool={ToolName}, exception type={ExceptionType}",
                         toolName,

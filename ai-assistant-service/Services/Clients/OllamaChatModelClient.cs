@@ -1,8 +1,10 @@
+using System.Diagnostics;
 using System.Net;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using ai_assistant_service.Configuration;
 using ai_assistant_service.Services.Contracts;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace ai_assistant_service.Services.Clients;
 
@@ -19,8 +21,13 @@ public sealed class OllamaChatModelClient : IChatModelClient
     };
 
     private readonly HttpClient _httpClient;
+    private readonly ILogger<OllamaChatModelClient> _logger;
 
-    public OllamaChatModelClient(HttpClient httpClient) => _httpClient = httpClient;
+    public OllamaChatModelClient(HttpClient httpClient, ILogger<OllamaChatModelClient>? logger = null)
+    {
+        _httpClient = httpClient;
+        _logger = logger ?? NullLogger<OllamaChatModelClient>.Instance;
+    }
 
     public async Task<ChatModelResponse> ChatAsync(
         ChatModelRequest request,
@@ -40,8 +47,7 @@ public sealed class OllamaChatModelClient : IChatModelClient
                 throw Failure(Classify(response.StatusCode), request.Model, status);
             }
 
-            using var document = await response.Content.ReadFromJsonAsync<JsonDocument>(
-                JsonOptions, cancellationToken);
+            using var document = await ReadResponseJsonAsync(response.Content, cancellationToken);
             var result = ParseResponse(document?.RootElement ?? default, request);
             cancellationToken.ThrowIfCancellationRequested();
             return result;
@@ -60,10 +66,28 @@ public sealed class OllamaChatModelClient : IChatModelClient
             cancellationToken.ThrowIfCancellationRequested();
             throw Failure(ChatModelFailureCategory.ProviderUnavailable, request.Model, status);
         }
-        catch (JsonException)
+        catch (JsonException exception)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            var reason = exception is ResponseValidationException validation
+                ? validation.Reason : ProtocolErrorReason.UnexpectedJsonError;
+            _logger.LogWarning(
+                "Ollama response rejected: reason={Reason}, status={Status}, traceId={TraceId}",
+                reason, status, Activity.Current?.TraceId.ToHexString());
             throw Failure(ChatModelFailureCategory.ProtocolError, request.Model, status);
+        }
+    }
+
+    private static async Task<JsonDocument?> ReadResponseJsonAsync(
+        HttpContent content, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await content.ReadFromJsonAsync<JsonDocument>(JsonOptions, cancellationToken);
+        }
+        catch (JsonException)
+        {
+            throw new ResponseValidationException(ProtocolErrorReason.InvalidResponseJson);
         }
     }
 
@@ -106,7 +130,7 @@ public sealed class OllamaChatModelClient : IChatModelClient
 
     private static ChatModelResponse ParseResponse(JsonElement root, ChatModelRequest request)
     {
-        RequireObject(root);
+        RequireObject(root, ProtocolErrorReason.InvalidResponseEnvelope);
         if (root.TryGetProperty("error", out _))
         {
             throw Failure(ChatModelFailureCategory.UnknownProviderError, request.Model, 200);
@@ -114,26 +138,26 @@ public sealed class OllamaChatModelClient : IChatModelClient
 
         if (root.TryGetProperty("done", out var done) && done.ValueKind != JsonValueKind.True)
         {
-            throw new JsonException("Incomplete model response.");
+            throw new ResponseValidationException(ProtocolErrorReason.IncompleteResponse);
         }
 
-        if (OptionalString(root, "done_reason") == "length")
+        if (OptionalString(root, "done_reason", ProtocolErrorReason.InvalidDoneReason) == "length")
         {
-            throw new JsonException("Truncated model response.");
+            throw new ResponseValidationException(ProtocolErrorReason.TruncatedResponse);
         }
 
         if (!root.TryGetProperty("message", out var message))
         {
-            throw new JsonException("Missing assistant message.");
+            throw new ResponseValidationException(ProtocolErrorReason.InvalidAssistantMessage);
         }
 
-        RequireObject(message);
-        if (OptionalString(message, "role") != ChatModelRoles.Assistant)
+        RequireObject(message, ProtocolErrorReason.InvalidAssistantMessage);
+        if (OptionalString(message, "role", ProtocolErrorReason.InvalidAssistantRole) != ChatModelRoles.Assistant)
         {
-            throw new JsonException("Invalid assistant role.");
+            throw new ResponseValidationException(ProtocolErrorReason.InvalidAssistantRole);
         }
 
-        var content = OptionalString(message, "content");
+        var content = OptionalString(message, "content", ProtocolErrorReason.InvalidAssistantContent);
         var allowedNames = (request.Tools ?? []).Select(tool => tool.Name).ToHashSet(StringComparer.Ordinal);
         var usedIds = request.Messages.SelectMany(m => m.ToolCalls ?? [])
             .Select(call => call.Id).ToHashSet(StringComparer.Ordinal);
@@ -143,18 +167,19 @@ public sealed class OllamaChatModelClient : IChatModelClient
         {
             if (nativeCalls.ValueKind != JsonValueKind.Array)
             {
-                throw new JsonException("Invalid tool calls.");
+                throw new ResponseValidationException(ProtocolErrorReason.InvalidToolCalls);
             }
 
             foreach (var call in nativeCalls.EnumerateArray())
             {
-                RequireObject(call);
+                RequireObject(call, ProtocolErrorReason.InvalidToolCall);
                 if (!call.TryGetProperty("function", out var function))
                 {
-                    throw new JsonException("Missing tool function.");
+                    throw new ResponseValidationException(ProtocolErrorReason.InvalidToolFunction);
                 }
 
-                calls.Add(ParseCall(function, OptionalString(call, "id"), allowedNames, usedIds));
+                calls.Add(ParseCall(function,
+                    OptionalString(call, "id", ProtocolErrorReason.InvalidToolCallId), allowedNames, usedIds));
             }
         }
 
@@ -166,19 +191,19 @@ public sealed class OllamaChatModelClient : IChatModelClient
 
         if (calls.Count == 0 && string.IsNullOrWhiteSpace(content))
         {
-            throw new JsonException("Empty assistant output.");
+            throw new ResponseValidationException(ProtocolErrorReason.EmptyAssistantOutput);
         }
 
         var input = OptionalTokenCount(root, "prompt_eval_count");
         var output = OptionalTokenCount(root, "eval_count");
         if (input.HasValue && output.HasValue && input.Value > long.MaxValue - output.Value)
         {
-            throw new JsonException("Invalid token usage.");
+            throw new ResponseValidationException(ProtocolErrorReason.InvalidTokenUsage);
         }
 
         return new ChatModelResponse(
             new ChatModelMessage(ChatModelRoles.Assistant, content, calls),
-            resolvedModel: OptionalString(root, "model"),
+            resolvedModel: OptionalString(root, "model", ProtocolErrorReason.InvalidResponseModel),
             usage: input.HasValue || output.HasValue
                 ? new ChatModelUsage(input, output, input + output)
                 : null);
@@ -199,12 +224,24 @@ public sealed class OllamaChatModelClient : IChatModelClient
         var start = content.IndexOf('{');
         var end = content.LastIndexOf('}');
         if (start < 0 || !content[start..].Contains("\"name\"", StringComparison.Ordinal)) return null;
-        if (end <= start) throw new JsonException("Incomplete inline tool call.");
+        if (end <= start) throw new ResponseValidationException(ProtocolErrorReason.IncompleteInlineToolCall);
 
-        using var document = JsonDocument.Parse(content[start..(end + 1)]);
+        using var document = ParseInlineToolJson(content[start..(end + 1)]);
         var function = document.RootElement;
         if (!function.TryGetProperty("name", out _)) return null;
         return ParseCall(function, null, allowedNames, usedIds, inline: true);
+    }
+
+    private static JsonDocument ParseInlineToolJson(string content)
+    {
+        try
+        {
+            return JsonDocument.Parse(content);
+        }
+        catch (JsonException)
+        {
+            throw new ResponseValidationException(ProtocolErrorReason.InvalidInlineToolJson);
+        }
     }
 
     private static ChatModelToolCall ParseCall(
@@ -214,26 +251,26 @@ public sealed class OllamaChatModelClient : IChatModelClient
         ISet<string> usedIds,
         bool inline = false)
     {
-        RequireObject(function);
-        var name = OptionalString(function, "name");
+        RequireObject(function, ProtocolErrorReason.InvalidToolFunction);
+        var name = OptionalString(function, "name", ProtocolErrorReason.UnrecognizedToolName);
         if (string.IsNullOrWhiteSpace(name) || !allowedNames.Contains(name))
         {
-            throw new JsonException("Unrecognized tool name.");
+            throw new ResponseValidationException(ProtocolErrorReason.UnrecognizedToolName);
         }
 
         if (!function.TryGetProperty("arguments", out var arguments)
             && !(inline && function.TryGetProperty("parameters", out arguments)))
         {
-            throw new JsonException("Missing tool arguments.");
+            throw new ResponseValidationException(ProtocolErrorReason.MissingToolArguments);
         }
 
-        RequireObject(arguments);
+        RequireObject(arguments, ProtocolErrorReason.InvalidToolArguments);
         var names = new HashSet<string>(StringComparer.Ordinal);
         foreach (var property in arguments.EnumerateObject())
         {
             if (string.IsNullOrWhiteSpace(property.Name) || !names.Add(property.Name))
             {
-                throw new JsonException("Invalid tool argument names.");
+                throw new ResponseValidationException(ProtocolErrorReason.InvalidToolArgumentNames);
             }
         }
 
@@ -243,24 +280,24 @@ public sealed class OllamaChatModelClient : IChatModelClient
         }
         else if (id != id.Trim() || !usedIds.Add(id))
         {
-            throw new JsonException("Invalid or duplicate tool-call ID.");
+            throw new ResponseValidationException(ProtocolErrorReason.InvalidToolCallId);
         }
 
         return new ChatModelToolCall(id, name, arguments);
     }
 
-    private static void RequireObject(JsonElement element)
+    private static void RequireObject(JsonElement element, ProtocolErrorReason reason)
     {
         if (element.ValueKind != JsonValueKind.Object)
-            throw new JsonException("Expected a JSON object.");
+            throw new ResponseValidationException(reason);
     }
 
-    private static string? OptionalString(JsonElement element, string name)
+    private static string? OptionalString(JsonElement element, string name, ProtocolErrorReason reason)
     {
         if (!element.TryGetProperty(name, out var value) || value.ValueKind == JsonValueKind.Null)
             return null;
         if (value.ValueKind != JsonValueKind.String)
-            throw new JsonException("Expected a JSON string.");
+            throw new ResponseValidationException(reason);
         return value.GetString();
     }
 
@@ -269,7 +306,7 @@ public sealed class OllamaChatModelClient : IChatModelClient
         if (!root.TryGetProperty(name, out var value) || value.ValueKind == JsonValueKind.Null)
             return null;
         if (value.ValueKind != JsonValueKind.Number || !value.TryGetInt64(out var count) || count < 0)
-            throw new JsonException("Invalid token count.");
+            throw new ResponseValidationException(ProtocolErrorReason.InvalidTokenCount);
         return count;
     }
 
@@ -289,6 +326,38 @@ public sealed class OllamaChatModelClient : IChatModelClient
     private static ChatModelException Failure(ChatModelFailureCategory category, string model, int? status = null) =>
         new(category, new ChatModelFailureMetadata(
             provider: ChatModelProviders.Ollama, requestedModel: model, httpStatusCode: status));
+
+    private sealed class ResponseValidationException(ProtocolErrorReason reason) : JsonException
+    {
+        public ProtocolErrorReason Reason { get; } = reason;
+    }
+
+    private enum ProtocolErrorReason
+    {
+        UnexpectedJsonError,
+        InvalidResponseJson,
+        InvalidResponseEnvelope,
+        IncompleteResponse,
+        InvalidDoneReason,
+        TruncatedResponse,
+        InvalidAssistantMessage,
+        InvalidAssistantRole,
+        InvalidAssistantContent,
+        EmptyAssistantOutput,
+        InvalidToolCalls,
+        InvalidToolCall,
+        InvalidToolFunction,
+        UnrecognizedToolName,
+        MissingToolArguments,
+        InvalidToolArguments,
+        InvalidToolArgumentNames,
+        InvalidToolCallId,
+        IncompleteInlineToolCall,
+        InvalidInlineToolJson,
+        InvalidTokenCount,
+        InvalidTokenUsage,
+        InvalidResponseModel
+    }
 
     private sealed record ChatRequestPayload(
         string Model, IReadOnlyList<MessagePayload> Messages, IReadOnlyList<ToolPayload>? Tools,
