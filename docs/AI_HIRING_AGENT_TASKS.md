@@ -232,7 +232,7 @@ answers. The old REST client and `get_bookings` registration are removed.
   and history using independent service instances, not only singleton/mocked
   service tests.
 
-### [ ] AH-06 - Implement negotiation state transitions
+### [x] AH-06 - Implement negotiation state transitions
 
 **Estimate:** 1-2 weeks  
 **Dependencies:** AH-05  
@@ -267,6 +267,24 @@ answers. The old REST client and `get_bookings` registration are removed.
 - Mongo-backed race tests prove stale writes fail. Availability conflicts do not
   rewrite terms; replacement agreed terms require a new offer/negotiation and
   approval.
+
+**Completion evidence:** `NegotiationTransitionRules` defines the actor/state
+matrix and typed `NegotiationDomainException` errors. `NegotiationService`
+starts drafts with an authoritative TaskMaster owner, gives exact-participant
+reads, and handles counter/revise, request approval, approved send, accept,
+decline, cancel, and system-only expiry. Every mutation checks the caller's
+expected offer version and status and writes through AH-05's conditional
+repository operations. Send atomically sets `OFFERED` and a fresh `ExpiresAt`,
+and expiry applies only while the negotiation is still due. Availability uses
+only occupied bookings, never reserves, and direct-booking code is unchanged.
+`NegotiationTransitionRulesTests` and `NegotiationServiceTests` cover every
+transition and the main rejection paths. `NegotiationRepositoryMongoIntegrationTests`
+covers independent service instances racing to counter, accept versus cancel,
+and send versus expire, plus offer-six expiry with intact history. The calendar
+suite passed against MongoDB 6 (444 passed, 0 failed). Out of scope and still
+open: REST/UI (AH-07/AH-08), MCP tools and approval-bound send authorization
+(AH-09), scheduled expiration, event publishing (AH-10), and booking conversion
+(AH-21).
 
 ### [ ] AH-07 - Add requester negotiation REST APIs
 

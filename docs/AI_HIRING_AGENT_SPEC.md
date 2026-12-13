@@ -1002,6 +1002,13 @@ Run browser scenarios with the repository's single-worker Playwright setup again
 - Add Kafka negotiation events.
 - Require explicit approval for every requester mutation.
 
+AH-06 is complete at the calendar-service domain and service level: negotiation
+state transitions, participant authorization, expected version/status
+concurrency, availability re-checks without reservation, and system-only
+expiry, with Mongo-backed race coverage. Not yet built for this phase: REST/UI
+endpoints, MCP tools with approval-bound authorization, a scheduled expiration
+job, Kafka negotiation events, and booking conversion.
+
 ### Phase 3 - Durable agent
 
 - Add the AI service state store with dedicated provisioning, credentials, and database-ownership enforcement.
