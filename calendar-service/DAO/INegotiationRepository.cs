@@ -17,6 +17,11 @@ namespace calendar_service.Services.DAO
             string id, int expectedOfferVersion, string expectedStatus,
             string newStatus, CancellationToken cancellationToken = default);
 
+        /// <summary>Atomically changes status and the aggregate expiration without touching offer history, or returns null if the expected state does not match.</summary>
+        Task<Negotiation?> TryUpdateStatusAndExpirationAsync(
+            string id, int expectedOfferVersion, string expectedStatus,
+            string newStatus, DateTime newExpiresAtUtc, CancellationToken cancellationToken = default);
+
         Task<List<Negotiation>> ListForRequesterAsync(
             string requesterUsername, CancellationToken cancellationToken = default);
         Task<List<Negotiation>> ListForTaskMasterAsync(

@@ -95,9 +95,23 @@ namespace calendar_service.Services.DAO
                 cancellationToken);
         }
 
-        public async Task<Negotiation?> TryUpdateStatusAsync(
+        public Task<Negotiation?> TryUpdateStatusAsync(
             string id, int expectedOfferVersion, string expectedStatus,
-            string newStatus, CancellationToken cancellationToken = default)
+            string newStatus, CancellationToken cancellationToken = default) =>
+            TryUpdateStateAsync(id, expectedOfferVersion, expectedStatus, newStatus, null, cancellationToken);
+
+        public Task<Negotiation?> TryUpdateStatusAndExpirationAsync(
+            string id, int expectedOfferVersion, string expectedStatus,
+            string newStatus, DateTime newExpiresAtUtc, CancellationToken cancellationToken = default)
+        {
+            if (newExpiresAtUtc.Kind != DateTimeKind.Utc)
+                throw new ArgumentException("The new expiration must be a UTC time.", nameof(newExpiresAtUtc));
+            return TryUpdateStateAsync(id, expectedOfferVersion, expectedStatus, newStatus, newExpiresAtUtc, cancellationToken);
+        }
+
+        private async Task<Negotiation?> TryUpdateStateAsync(
+            string id, int expectedOfferVersion, string expectedStatus,
+            string newStatus, DateTime? newExpiresAtUtc, CancellationToken cancellationToken)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(expectedStatus);
             ArgumentException.ThrowIfNullOrWhiteSpace(newStatus);
@@ -115,6 +129,8 @@ namespace calendar_service.Services.DAO
             var update = Builders<Negotiation>.Update
                 .Set(n => n.Status, newStatus)
                 .Set(n => n.UpdatedAt, DateTime.UtcNow);
+            if (newExpiresAtUtc is { } expiresAt)
+                update = update.Set(n => n.ExpiresAt, expiresAt);
 
             return await _collection.FindOneAndUpdateAsync(
                 match, update,

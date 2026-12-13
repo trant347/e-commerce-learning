@@ -150,14 +150,87 @@ namespace calendar_service.Services.Implementation
             };
             var updated = await repository.TryAppendOfferAsync(
                 negotiation.Id, expectedOfferVersion, expectedStatus, offer, transition.NewStatus, cancellationToken);
-            if (updated is not null)
-                return updated;
+            return updated ?? await ThrowLostRaceAsync(negotiation.Id, cancellationToken);
+        }
 
-            // Lost an atomic race; participants are immutable, so the caller may see the winning state.
-            var latest = await repository.GetByIdAsync(negotiation.Id, cancellationToken)
+        public Task<Negotiation> RequestApprovalAsync(
+            string id, string? callerUsername, int expectedOfferVersion, string expectedStatus,
+            CancellationToken cancellationToken = default) =>
+            TransitionAsync(id, callerUsername, expectedOfferVersion, expectedStatus,
+                NegotiationAction.RequestApproval, null, cancellationToken);
+
+        public Task<Negotiation> SendOfferAsync(
+            string id, string? callerUsername, int expectedOfferVersion, string expectedStatus,
+            DateTime expiresAtUtc, CancellationToken cancellationToken = default) =>
+            TransitionAsync(id, callerUsername, expectedOfferVersion, expectedStatus,
+                NegotiationAction.SendOffer, expiresAtUtc, cancellationToken);
+
+        public Task<Negotiation> AcceptAsync(
+            string id, string? callerUsername, int expectedOfferVersion, string expectedStatus,
+            CancellationToken cancellationToken = default) =>
+            TransitionAsync(id, callerUsername, expectedOfferVersion, expectedStatus,
+                NegotiationAction.Accept, null, cancellationToken);
+
+        public Task<Negotiation> DeclineAsync(
+            string id, string? callerUsername, int expectedOfferVersion, string expectedStatus,
+            CancellationToken cancellationToken = default) =>
+            TransitionAsync(id, callerUsername, expectedOfferVersion, expectedStatus,
+                NegotiationAction.Decline, null, cancellationToken);
+
+        public Task<Negotiation> CancelAsync(
+            string id, string? callerUsername, int expectedOfferVersion, string expectedStatus,
+            CancellationToken cancellationToken = default) =>
+            TransitionAsync(id, callerUsername, expectedOfferVersion, expectedStatus,
+                NegotiationAction.Cancel, null, cancellationToken);
+
+        /// <summary>Status-only transitions; offer history and version never change.</summary>
+        private async Task<Negotiation> TransitionAsync(
+            string id, string? callerUsername, int expectedOfferVersion, string expectedStatus,
+            NegotiationAction action, DateTime? newExpiresAtUtc, CancellationToken cancellationToken)
+        {
+            var caller = RequireCaller(callerUsername);
+            if (string.IsNullOrWhiteSpace(expectedStatus))
+                throw Invalid("The expected negotiation status is required.");
+            var now = timeProvider.GetUtcNow().UtcDateTime;
+            if (action == NegotiationAction.SendOffer
+                && (newExpiresAtUtc is not { Kind: DateTimeKind.Utc } || newExpiresAtUtc <= now))
+                throw Invalid("A sent offer requires a future UTC expiration.");
+
+            var negotiation = await repository.GetByIdAsync(id, cancellationToken)
+                ?? throw new NegotiationDomainException(NegotiationError.NotFound, "Negotiation could not be found.");
+            var transition = NegotiationTransitionRules.Evaluate(
+                negotiation, action, caller, expectedOfferVersion, expectedStatus, now);
+
+            var current = negotiation.Offers.FirstOrDefault(o => o.OfferId == negotiation.CurrentOfferId)
+                ?? throw new InvalidOperationException($"Negotiation '{negotiation.Id}' has no current offer.");
+            if (transition.ResetsExpiration && newExpiresAtUtc > current.SlotStart)
+                throw Invalid("Offer expiration must be no later than the slot start.");
+
+            if (transition.RequiresAvailabilityCheck)
+            {
+                // Checked without reserving: pending bookings and other negotiations do not occupy the slot.
+                var occupied = await bookings.GetOccupiedBookingsAsync(
+                    negotiation.TaskMasterId, current.SlotStart, current.SlotStart.AddHours(current.DurationHours),
+                    cancellationToken);
+                transition.EnsureSlotAvailable(occupied.Count == 0);
+            }
+
+            var updated = transition.ResetsExpiration
+                ? await repository.TryUpdateStatusAndExpirationAsync(
+                    negotiation.Id, expectedOfferVersion, expectedStatus, transition.NewStatus,
+                    newExpiresAtUtc!.Value, cancellationToken)
+                : await repository.TryUpdateStatusAsync(
+                    negotiation.Id, expectedOfferVersion, expectedStatus, transition.NewStatus, cancellationToken);
+            return updated ?? await ThrowLostRaceAsync(negotiation.Id, cancellationToken);
+        }
+
+        /// <summary>The caller already passed participant authorization; participants are immutable, so it may see the winning state.</summary>
+        private async Task<Negotiation> ThrowLostRaceAsync(string id, CancellationToken cancellationToken)
+        {
+            var latest = await repository.GetByIdAsync(id, cancellationToken)
                 ?? throw new NegotiationDomainException(NegotiationError.NotFound, "Negotiation could not be found.");
             throw new NegotiationDomainException(NegotiationError.StaleWrite,
-                "The negotiation changed before this offer was saved.", latest.CurrentOfferVersion, latest.Status);
+                "The negotiation changed before this action was saved.", latest.CurrentOfferVersion, latest.Status);
         }
 
         private static string? Validate(StartNegotiationRequest request, DateTime now)

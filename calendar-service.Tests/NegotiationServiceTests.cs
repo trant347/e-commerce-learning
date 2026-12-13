@@ -351,6 +351,222 @@ namespace calendar_service.Tests
             _repository.VerifyNoOtherCalls();
         }
 
+        public static TheoryData<string, string, int, string, string, bool> Responses => new()
+        {
+            { nameof(NegotiationService.AcceptAsync), Negotiation.StatusOffered, 1, Owner, Negotiation.StatusAgreed, true },
+            { nameof(NegotiationService.AcceptAsync), Negotiation.StatusCountered, 2, Requester, Negotiation.StatusAgreed, true },
+            { nameof(NegotiationService.AcceptAsync), Negotiation.StatusCountered, Negotiation.MaxOfferRevisions, Requester, Negotiation.StatusAgreed, true },
+            { nameof(NegotiationService.DeclineAsync), Negotiation.StatusOffered, 1, Owner, Negotiation.StatusDeclined, false },
+            { nameof(NegotiationService.DeclineAsync), Negotiation.StatusCountered, Negotiation.MaxOfferRevisions, Requester, Negotiation.StatusDeclined, false },
+            { nameof(NegotiationService.CancelAsync), Negotiation.StatusDraft, 1, Requester, Negotiation.StatusCancelled, false },
+            { nameof(NegotiationService.CancelAsync), Negotiation.StatusAwaitingRequesterApproval, 1, Requester, Negotiation.StatusCancelled, false },
+            { nameof(NegotiationService.CancelAsync), Negotiation.StatusOffered, 3, Requester, Negotiation.StatusCancelled, false },
+            { nameof(NegotiationService.CancelAsync), Negotiation.StatusCountered, 2, Requester, Negotiation.StatusCancelled, false },
+            { nameof(NegotiationService.CancelAsync), Negotiation.StatusAgreed, 2, Requester, Negotiation.StatusCancelled, false },
+            { nameof(NegotiationService.RequestApprovalAsync), Negotiation.StatusDraft, 1, Requester, Negotiation.StatusAwaitingRequesterApproval, false }
+        };
+
+        [Theory]
+        [MemberData(nameof(Responses))]
+        public async Task Respond_ChangesOnlyStatusUnderExpectedStateAndChecksAvailabilityOnlyWhenRequired(
+            string method, string status, int version, string caller, string newStatus, bool checksAvailability)
+        {
+            var negotiation = Open(status, version);
+            var updated = new Negotiation();
+            _repository.Setup(r => r.TryUpdateStatusAsync(
+                    negotiation.Id, version, status, newStatus, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(updated);
+
+            Assert.Same(updated, await Respond(method, negotiation, caller, version, status));
+
+            _bookings.Verify(b => b.GetOccupiedBookingsAsync(
+                    TaskMasterId, Slot, Slot.AddHours(3), It.IsAny<CancellationToken>()),
+                checksAvailability ? Times.Once() : Times.Never());
+            AssertNotAppended();
+        }
+
+        [Fact]
+        public async Task Accept_RejectsOccupiedCurrentSlotWithoutWriting()
+        {
+            var negotiation = Open(Negotiation.StatusOffered, 1);
+            OccupySlot();
+
+            await AssertProposeError(NegotiationError.SlotUnavailable, () => Respond(
+                nameof(NegotiationService.AcceptAsync), negotiation, Owner, 1, Negotiation.StatusOffered));
+            AssertNoStatusWrite();
+        }
+
+        [Theory]
+        [InlineData(nameof(NegotiationService.DeclineAsync), Owner)]
+        [InlineData(nameof(NegotiationService.CancelAsync), Requester)]
+        public async Task DeclineAndCancel_IgnoreLostAvailability(string method, string caller)
+        {
+            var negotiation = Open(Negotiation.StatusOffered, 1);
+            OccupySlot();
+            _repository.Setup(r => r.TryUpdateStatusAsync(
+                    negotiation.Id, 1, Negotiation.StatusOffered, It.IsAny<string>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(new Negotiation());
+
+            await Respond(method, negotiation, caller, 1, Negotiation.StatusOffered);
+            _bookings.VerifyNoOtherCalls();
+        }
+
+        [Theory]
+        [InlineData(nameof(NegotiationService.AcceptAsync), Owner)]
+        [InlineData(nameof(NegotiationService.DeclineAsync), Owner)]
+        [InlineData(nameof(NegotiationService.CancelAsync), Requester)]
+        public async Task Respond_RejectsExpiredOfferPendingSystemExpiration(string method, string caller)
+        {
+            var negotiation = Open(Negotiation.StatusOffered, 1, expiresAt: Now);
+
+            await AssertProposeError(NegotiationError.OfferExpired,
+                () => Respond(method, negotiation, caller, 1, Negotiation.StatusOffered));
+            _bookings.VerifyNoOtherCalls();
+            AssertNoStatusWrite();
+        }
+
+        [Theory]
+        [InlineData(nameof(NegotiationService.AcceptAsync), Negotiation.StatusOffered, Requester)]
+        [InlineData(nameof(NegotiationService.DeclineAsync), Negotiation.StatusCountered, Owner)]
+        [InlineData(nameof(NegotiationService.CancelAsync), Negotiation.StatusOffered, Owner)]
+        [InlineData(nameof(NegotiationService.AcceptAsync), Negotiation.StatusOffered, "mallory")]
+        [InlineData(nameof(NegotiationService.CancelAsync), Negotiation.StatusOffered, "Alice")]
+        public async Task Respond_RejectsWrongSideAndOutsidersWithoutDisclosingState(string method, string status, string caller)
+        {
+            var negotiation = Open(status, 2);
+
+            var error = await AssertProposeError(NegotiationError.UnauthorizedParticipant,
+                () => Respond(method, negotiation, caller, 2, status));
+            Assert.Null(error.CurrentVersion);
+            Assert.Null(error.CurrentStatus);
+            AssertNoStatusWrite();
+        }
+
+        [Fact]
+        public async Task Cancel_RejectsClientsOfferedStatusAfterSameVersionAcceptance()
+        {
+            var negotiation = Open(Negotiation.StatusAgreed, 2);
+
+            var error = await AssertProposeError(NegotiationError.StaleWrite, () => Respond(
+                nameof(NegotiationService.CancelAsync), negotiation, Requester, 2, Negotiation.StatusOffered));
+            Assert.Equal((2, Negotiation.StatusAgreed), (error.CurrentVersion, error.CurrentStatus));
+            AssertNoStatusWrite();
+        }
+
+        [Fact]
+        public async Task Respond_LostSameVersionRaceReturnsLatestStateToParticipant()
+        {
+            var negotiation = Open(Negotiation.StatusOffered, 2);
+            _repository.SetupSequence(r => r.GetByIdAsync(negotiation.Id, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(negotiation)
+                .ReturnsAsync(Open(Negotiation.StatusAgreed, 2));
+
+            var error = await AssertProposeError(NegotiationError.StaleWrite,
+                () => _service.CancelAsync(negotiation.Id, Requester, 2, Negotiation.StatusOffered));
+
+            Assert.Equal((2, Negotiation.StatusAgreed), (error.CurrentVersion, error.CurrentStatus));
+        }
+
+        [Fact]
+        public async Task Send_SetsOfferedAndFreshExpirationAtomicallyAfterAvailabilityEvenWhenDraftExpired()
+        {
+            var negotiation = Open(Negotiation.StatusAwaitingRequesterApproval, 1, expiresAt: Now.AddHours(-1));
+            var fresh = Slot.AddHours(-2);
+            var updated = new Negotiation();
+            _repository.Setup(r => r.TryUpdateStatusAndExpirationAsync(
+                    negotiation.Id, 1, Negotiation.StatusAwaitingRequesterApproval, Negotiation.StatusOffered,
+                    fresh, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(updated);
+
+            Assert.Same(updated, await Send(negotiation, Requester, fresh));
+
+            _bookings.Verify(b => b.GetOccupiedBookingsAsync(TaskMasterId, Slot, Slot.AddHours(3), It.IsAny<CancellationToken>()));
+            AssertNoStatusWrite();
+            AssertNotAppended();
+        }
+
+        [Fact]
+        public async Task Send_RejectsOccupiedSlotWithoutWriting()
+        {
+            var negotiation = Open(Negotiation.StatusAwaitingRequesterApproval, 1);
+            OccupySlot();
+
+            await AssertProposeError(NegotiationError.SlotUnavailable, () => Send(negotiation, Requester, Slot.AddHours(-2)));
+            AssertNoSendWrite();
+        }
+
+        public static TheoryData<DateTime> InvalidSendExpirations => new()
+        {
+            Now,
+            DateTime.SpecifyKind(Slot.AddHours(-2), DateTimeKind.Unspecified),
+            Slot.AddTicks(1)
+        };
+
+        [Theory]
+        [MemberData(nameof(InvalidSendExpirations))]
+        public async Task Send_RequiresFutureUtcExpirationNoLaterThanSlot(DateTime expiresAt)
+        {
+            var negotiation = Open(Negotiation.StatusAwaitingRequesterApproval, 1);
+
+            await AssertProposeError(NegotiationError.ValidationFailed, () => Send(negotiation, Requester, expiresAt));
+            _bookings.VerifyNoOtherCalls();
+            AssertNoSendWrite();
+        }
+
+        [Theory]
+        [InlineData(Negotiation.StatusDraft, Requester, NegotiationError.InvalidTransition)]
+        [InlineData(Negotiation.StatusAwaitingRequesterApproval, Owner, NegotiationError.UnauthorizedParticipant)]
+        public async Task Send_RequiresApprovalStateAndRequester(string status, string caller, NegotiationError expected)
+        {
+            var negotiation = Open(status, 1);
+
+            await AssertProposeError(expected, () => Send(negotiation, caller, Slot.AddHours(-2)));
+            AssertNoSendWrite();
+        }
+
+        [Fact]
+        public async Task RequestApproval_RejectsExpiredDraft()
+        {
+            var negotiation = Open(Negotiation.StatusDraft, 1, expiresAt: Now);
+
+            await AssertProposeError(NegotiationError.OfferExpired, () => Respond(
+                nameof(NegotiationService.RequestApprovalAsync), negotiation, Requester, 1, Negotiation.StatusDraft));
+            AssertNoStatusWrite();
+        }
+
+        private Task<Negotiation> Respond(string method, Negotiation negotiation, string caller, int version, string status)
+        {
+            _repository.Setup(r => r.GetByIdAsync(negotiation.Id, It.IsAny<CancellationToken>())).ReturnsAsync(negotiation);
+            return method switch
+            {
+                nameof(NegotiationService.AcceptAsync) => _service.AcceptAsync(negotiation.Id, caller, version, status),
+                nameof(NegotiationService.DeclineAsync) => _service.DeclineAsync(negotiation.Id, caller, version, status),
+                nameof(NegotiationService.CancelAsync) => _service.CancelAsync(negotiation.Id, caller, version, status),
+                _ => _service.RequestApprovalAsync(negotiation.Id, caller, version, status)
+            };
+        }
+
+        private Task<Negotiation> Send(Negotiation negotiation, string caller, DateTime expiresAt)
+        {
+            _repository.Setup(r => r.GetByIdAsync(negotiation.Id, It.IsAny<CancellationToken>())).ReturnsAsync(negotiation);
+            return _service.SendOfferAsync(negotiation.Id, caller, 1, negotiation.Status, expiresAt);
+        }
+
+        private void OccupySlot() =>
+            _bookings.Setup(b => b.GetOccupiedBookingsAsync(
+                    TaskMasterId, Slot, Slot.AddHours(3), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(new List<Booking> { new() { Status = Booking.StatusAccepted } });
+
+        private void AssertNoStatusWrite() =>
+            _repository.Verify(r => r.TryUpdateStatusAsync(
+                It.IsAny<string>(), It.IsAny<int>(), It.IsAny<string>(), It.IsAny<string>(),
+                It.IsAny<CancellationToken>()), Times.Never);
+
+        private void AssertNoSendWrite() =>
+            _repository.Verify(r => r.TryUpdateStatusAndExpirationAsync(
+                It.IsAny<string>(), It.IsAny<int>(), It.IsAny<string>(), It.IsAny<string>(),
+                It.IsAny<DateTime>(), It.IsAny<CancellationToken>()), Times.Never);
+
         private Task<Negotiation> Propose(
             string method, Negotiation negotiation, string caller, int version, string status, ProposeOfferRequest request)
         {

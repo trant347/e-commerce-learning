@@ -611,6 +611,83 @@ namespace calendar_service.Tests
             Assert.Equal(winner.ToBsonDocument(), await RawAsync(current.Id));
         }
 
+        [MongoNegotiationFact]
+        public async Task TryUpdateStatusAndExpiration_ChangesOnlyStatusExpirationAndTimestamp()
+        {
+            var current = InitialNegotiation(status: Negotiation.StatusAwaitingRequesterApproval);
+            await Repository().CreateAsync(current);
+            var before = await RawAsync(current.Id);
+            var fresh = current.ExpiresAt.AddHours(5);
+            var repository = Repository();
+
+            Assert.Null(await repository.TryUpdateStatusAndExpirationAsync(
+                current.Id, 1, Negotiation.StatusDraft, Negotiation.StatusOffered, fresh));
+            Assert.Null(await repository.TryUpdateStatusAndExpirationAsync(
+                current.Id, 2, current.Status, Negotiation.StatusOffered, fresh));
+            await Assert.ThrowsAsync<ArgumentException>(() => repository.TryUpdateStatusAndExpirationAsync(
+                current.Id, 1, current.Status, Negotiation.StatusOffered, DateTime.SpecifyKind(fresh, DateTimeKind.Unspecified)));
+            Assert.Equal(before, await RawAsync(current.Id));
+
+            var updated = await repository.TryUpdateStatusAndExpirationAsync(
+                current.Id, 1, current.Status, Negotiation.StatusOffered, fresh);
+
+            Assert.NotNull(updated);
+            var expected = before.DeepClone().AsBsonDocument;
+            expected["Status"] = Negotiation.StatusOffered;
+            expected["ExpiresAt"] = new BsonDateTime(fresh);
+            expected["UpdatedAt"] = new BsonDateTime(updated.UpdatedAt);
+            Assert.Equal(expected, await RawAsync(current.Id));
+            Assert.Equal(current.Offers[0], Assert.Single(updated.Offers));
+            Assert.Null(await Repository().TryUpdateStatusAndExpirationAsync(
+                current.Id, 1, current.Status, Negotiation.StatusOffered, fresh));
+        }
+
+        [MongoNegotiationFact]
+        public async Task AcceptAndCancel_CompetingServiceInstancesAtSameVersionOnlyOneWins()
+        {
+            var original = InitialNegotiation();
+            await Repository().CreateAsync(original);
+            var before = await RawAsync(original.Id);
+            var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            async Task<object> ActAfterStartAsync(bool accept)
+            {
+                var bookings = new Mock<IBookingService>();
+                bookings.Setup(b => b.GetOccupiedBookingsAsync(
+                        It.IsAny<string>(), It.IsAny<DateTime>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
+                    .ReturnsAsync(new List<Booking>());
+                var service = new NegotiationService(
+                    Repository(), Mock.Of<ITaskMasterApiClient>(), bookings.Object,
+                    new FixedClock(original.CreatedAt.AddHours(1)));
+                await start.Task;
+                try
+                {
+                    return accept
+                        ? await service.AcceptAsync(original.Id, original.TaskMasterUsername, 1, Negotiation.StatusOffered)
+                        : await service.CancelAsync(original.Id, original.RequesterUsername, 1, Negotiation.StatusOffered);
+                }
+                catch (NegotiationDomainException ex)
+                {
+                    return ex;
+                }
+            }
+
+            var accepted = ActAfterStartAsync(true);
+            var cancelled = ActAfterStartAsync(false);
+            start.SetResult();
+            var results = await Task.WhenAll(accepted, cancelled);
+
+            var winner = Assert.Single(results.OfType<Negotiation>());
+            var loser = Assert.Single(results.OfType<NegotiationDomainException>());
+            Assert.Contains(winner.Status, new[] { Negotiation.StatusAgreed, Negotiation.StatusCancelled });
+            Assert.Equal(NegotiationError.StaleWrite, loser.Error);
+            Assert.Equal((1, winner.Status), (loser.CurrentVersion, loser.CurrentStatus));
+            var expected = before.DeepClone().AsBsonDocument;
+            expected["Status"] = winner.Status;
+            expected["UpdatedAt"] = new BsonDateTime(winner.UpdatedAt);
+            Assert.Equal(expected, await RawAsync(original.Id));
+        }
+
         private async Task<Negotiation> CreateAtVersionAsync(int version)
         {
             var repository = Repository();

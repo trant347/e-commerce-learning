@@ -419,8 +419,10 @@ negotiation `EXPIRED`. The sole exception is sending an approved draft from
 `AWAITING_REQUESTER_APPROVAL`: draft expiry does not block sending. The returned
 `ResetsExpiration` flag requires the application service to assign a fresh future
 `ExpiresAt` atomically with `OFFERED`, without rewriting immutable offer history.
-AH-06.4 must add this repository write; the current status-only write is not
-sufficient for sending.
+The send write matches the expected version and status and updates only status,
+the aggregate `ExpiresAt`, and the timestamp; revision 1 keeps its original
+expiration as history. The new expiration must be a future UTC time no later
+than the current offer's slot start.
 
 The policy checks both the client's expected revision and expected status.
 Callers must also condition writes on that same client-provided pair so races
@@ -450,6 +452,13 @@ offer (the currency cannot change), and re-checks occupied bookings for the
 proposed slot without reserving it. Success atomically appends the next revision
 attributed to the proposing party and keeps earlier revisions unchanged. A lost
 append race returns `StaleWrite` with the latest version and status.
+
+Accept, decline, cancel, request-approval, and send are status-only transitions
+under the caller's expected version and status; they never append a revision or
+advance the version, and the sixth offer remains actionable. Accept and send
+re-check occupied bookings for the current offer's slot without reserving it or
+creating a booking; decline and cancel do not depend on availability. A lost
+same-version race returns `StaleWrite` with the latest version and status.
 
 ---
 

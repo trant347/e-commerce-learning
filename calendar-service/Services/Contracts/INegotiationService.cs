@@ -38,6 +38,34 @@ namespace calendar_service.Services.Contracts
             string id, string? callerUsername, int expectedOfferVersion, string expectedStatus,
             ProposeOfferRequest request, CancellationToken cancellationToken = default);
 
+        /// <summary>Requester submits a draft for approval (DRAFT to AWAITING_REQUESTER_APPROVAL).</summary>
+        Task<Negotiation> RequestApprovalAsync(
+            string id, string? callerUsername, int expectedOfferVersion, string expectedStatus,
+            CancellationToken cancellationToken = default);
+
+        /// <summary>
+        /// Requester sends the approved draft (AWAITING_REQUESTER_APPROVAL to OFFERED) with a fresh aggregate expiration.
+        /// Proof of human approval is not verified here; AH-09 must require an approval-bound scope or claim.
+        /// </summary>
+        Task<Negotiation> SendOfferAsync(
+            string id, string? callerUsername, int expectedOfferVersion, string expectedStatus,
+            DateTime expiresAtUtc, CancellationToken cancellationToken = default);
+
+        /// <summary>The party responding to the current terms accepts them (OFFERED or COUNTERED to AGREED).</summary>
+        Task<Negotiation> AcceptAsync(
+            string id, string? callerUsername, int expectedOfferVersion, string expectedStatus,
+            CancellationToken cancellationToken = default);
+
+        /// <summary>The party responding to the current terms declines them (OFFERED or COUNTERED to DECLINED).</summary>
+        Task<Negotiation> DeclineAsync(
+            string id, string? callerUsername, int expectedOfferVersion, string expectedStatus,
+            CancellationToken cancellationToken = default);
+
+        /// <summary>Requester cancels a non-terminal negotiation.</summary>
+        Task<Negotiation> CancelAsync(
+            string id, string? callerUsername, int expectedOfferVersion, string expectedStatus,
+            CancellationToken cancellationToken = default);
+
         Task<Negotiation> GetAsync(string id, string? callerUsername, CancellationToken cancellationToken = default);
         Task<List<Negotiation>> ListForRequesterAsync(string? callerUsername, CancellationToken cancellationToken = default);
         Task<List<Negotiation>> ListForTaskMasterAsync(string? callerUsername, CancellationToken cancellationToken = default);
