@@ -30,6 +30,10 @@ public sealed record CategoryDecision(
 /// <summary>Interprets configured semantic decisions against one captured catalog.</summary>
 public sealed class CategoryDecisionService
 {
+    internal const string ServiceClarification = "Which single marketplace service would you like to find?";
+    private const string UnresolvedClarification =
+        "I couldn't identify a single offered service from that reply. Could you describe the work you need done?";
+
     private readonly CategoryResolutionOptions _options;
     private readonly IJevDecisionClient _jev;
 
@@ -63,6 +67,9 @@ public sealed class CategoryDecisionService
             var decision = await ResolveCoreAsync(
                 request, userHistory, snapshot, chat, remaining, budget, telemetry,
                 cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (isJev && decision.Status == CategoryDecisionStatus.NeedsClarification)
+                decision = ResolveExplicitClarification(request, snapshot, decision);
             telemetry.Succeeded(decision.Status);
             return decision;
         }
@@ -184,10 +191,38 @@ public sealed class CategoryDecisionService
 
         CategoryDecision Decision(CategoryDecisionStatus status) => new(
             status, null, [],
-            status == CategoryDecisionStatus.NeedsClarification
-                ? "Which single marketplace service would you like to find?" : null,
+            status == CategoryDecisionStatus.NeedsClarification ? ServiceClarification : null,
             IsJev() ? "jev" : "llm", snapshot.CatalogVersion);
         bool IsJev() => string.Equals(_options.SemanticProvider, CategorySemanticProviders.Jev, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static CategoryDecision ResolveExplicitClarification(
+        ChatRequest request, CategoryCatalogSnapshot snapshot, CategoryDecision decision)
+    {
+        if (request.History is not { Count: >= 2 } history
+            || history[^2].Role != ChatModelRoles.User || string.IsNullOrWhiteSpace(history[^2].Content)
+            || history[^1].Role != ChatModelRoles.Assistant
+            || history[^1].Content is not (ServiceClarification or UnresolvedClarification)
+            || string.IsNullOrWhiteSpace(request.Message))
+            return decision;
+
+        var reply = request.Message.Trim();
+        var matches = snapshot.Categories
+            .Where(category => Matches(category.Id) || Matches(category.DisplayName)
+                || category.Aliases.Any(Matches))
+            .Take(2)
+            .ToArray();
+        return matches.Length == 1
+            ? decision with
+            {
+                Status = CategoryDecisionStatus.Resolved,
+                CategoryId = matches[0].Id,
+                Clarification = null,
+                Method = "clarification_exact"
+            }
+            : decision with { Clarification = UnresolvedClarification };
+
+        bool Matches(string term) => string.Equals(reply, term, StringComparison.OrdinalIgnoreCase);
     }
 
     private static bool Accepted(JevChoiceAnswer answer, JevDecisionPolicyOptions policy)

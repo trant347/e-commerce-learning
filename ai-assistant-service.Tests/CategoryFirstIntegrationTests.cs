@@ -359,6 +359,117 @@ public partial class CategoryFirstIntegrationTests
         Assert.Equal(expectedAnswer, response.Answer);
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public async Task EagerSearch_ExactCategoryClarificationPreservesOriginalLocation(
+        bool emptyResults, bool lowCategoryMargin)
+    {
+        const string original = "find me someone to fix my Google Nest device, i live in San Francisco";
+        const string clarification = "Which single marketplace service would you like to find?";
+        const string filters = """
+            {"hard":{"location":{"value":"San Francisco","unit":"place","evidence":"San Francisco"}},
+             "soft":[],"unsupportedHard":[]}
+            """;
+        var result = emptyResults ? "[]" : """[{"id":"tm-1","name":"Alex"}]""";
+        var answer = emptyResults ? "No electricians were returned." : "Found Alex.";
+        var model = new RecordingChat(round => round == 1 ? Answer(filters) : Answer(answer));
+        var jev = new RecordingJev(call => Resolved("decision:needs_clarification") with
+        {
+            Category = call == 2 && lowCategoryMargin
+                ? new JevChoiceAnswer("smart-home", 0.9, new Dictionary<string, double>
+                {
+                    ["smart-home"] = 0.50, ["electrical"] = 0.45,
+                    ["decision:needs_clarification"] = 0.03, ["decision:no_match"] = 0.02
+                })
+                : new JevChoiceAnswer("decision:needs_clarification", 0.9, new Dictionary<string, double>
+                {
+                    ["smart-home"] = 0.1, ["electrical"] = 0.05,
+                    ["decision:needs_clarification"] = 0.8, ["decision:no_match"] = 0.05
+                })
+        });
+        var search = new RecordingTool("search_task_masters", result);
+        var snapshots = new CategoryCatalogSnapshotStore(Options.Create(ResolutionOptions()), TimeProvider.System);
+        var electrical = new CategoryCatalogItem("electrical", "Electrical", "Electrician work", ["electrician"]);
+        var smartHome = new CategoryCatalogItem("smart-home", "Smart Home", "Connected devices", []);
+        snapshots.Publish(new CategoryCatalogSnapshot(1, Version, [electrical, smartHome],
+            Catalog(Version, ("electrical", "Electrical", "Electrician work", ["electrician"]),
+                ("smart-home", "Smart Home", "Connected devices", [])), DateTimeOffset.UtcNow));
+        var service = Service(model, jev, search, snapshots: snapshots, onDemandSearchEnabled: false);
+
+        var first = await service.ChatAsync(
+            new ChatRequest { Message = original }, Context, CancellationToken.None);
+
+        Assert.Equal(clarification, first.Answer);
+        Assert.Empty(first.Sources);
+        Assert.Empty(model.Requests);
+        Assert.Equal(0, search.Calls);
+
+        var second = await service.ChatAsync(new ChatRequest
+        {
+            Message = "electrician",
+            History =
+            [
+                new() { Role = "user", Content = original },
+                new() { Role = "assistant", Content = first.Answer }
+            ]
+        }, Context, CancellationToken.None);
+
+        Assert.Equal(2, jev.Calls);
+        Assert.Equal("electrician", jev.LastRequest?.UserRequest);
+        Assert.Equal([original], jev.LastRequest?.ClarificationHistory);
+        Assert.Equal(answer, second.Answer);
+        Assert.Equal(["search_task_masters"], second.Sources);
+        Assert.Equal(emptyResults ? 0 : 1, second.Mentions.Count);
+        Assert.Equal(1, search.Calls);
+        Assert.Same(Context, search.ExecutionContext);
+        Assert.NotNull(search.Arguments);
+        Assert.Equal("electrical", search.Arguments["category"]);
+        Assert.Equal("San Francisco", search.Arguments["location"]);
+        Assert.Equal(2, model.Requests.Count);
+        using var filterInput = JsonDocument.Parse(model.Requests[0].Messages[1].Content!);
+        Assert.Equal(original, filterInput.RootElement.GetProperty("clarificationHistory")[0].GetString());
+        Assert.Contains(model.Requests[1].Messages, message => message.Role == "tool" && message.Content == result);
+    }
+
+    [Theory]
+    [InlineData("I can help with that.", "Electrician", false, false)]
+    [InlineData("Which single marketplace service would you like to find?", "Plumber", false, true)]
+    [InlineData("Which single marketplace service would you like to find?", "Electrician or plumber", false, true)]
+    [InlineData("Which single marketplace service would you like to find?", "Electrician", true, true)]
+    public async Task JevClarification_DoesNotSelectAServiceWithoutAnImmediateUniqueAnswer(
+        string priorAnswer, string reply, bool sharedAlias, bool focusedFollowUp)
+    {
+        const string priorRequest = "Can you find someone to do repairs?";
+        var categories = ImmutableArray.Create(
+            new CategoryCatalogItem("electrical", "Electrical", "Electrician work", ["electrician"]),
+            new CategoryCatalogItem("other", "Other", "Other services", sharedAlias ? ["electrician"] : []));
+        var snapshot = new CategoryCatalogSnapshot(1, Version, categories, "{}", DateTimeOffset.UtcNow);
+        var jev = new RecordingJev(_ => Resolved("decision:needs_clarification"));
+        var model = new RecordingChat(_ => throw new InvalidOperationException());
+        var service = new CategoryDecisionService(Options.Create(ResolutionOptions()), jev);
+
+        var decision = await service.ResolveAsync(
+            new ChatRequest
+            {
+                Message = reply,
+                History =
+                [
+                    new() { Role = "user", Content = priorRequest },
+                    new() { Role = "assistant", Content = priorAnswer }
+                ]
+            },
+            [priorRequest], snapshot, model, () => TimeSpan.FromSeconds(10),
+            new RequestRoundBudget(5), CancellationToken.None);
+
+        Assert.Equal(CategoryDecisionStatus.NeedsClarification, decision.Status);
+        Assert.Null(decision.CategoryId);
+        Assert.Equal(focusedFollowUp
+                ? "I couldn't identify a single offered service from that reply. Could you describe the work you need done?"
+                : "Which single marketplace service would you like to find?",
+            decision.Clarification);
+    }
+
     [Fact]
     public async Task UncertainIntent_NeverSearches()
     {

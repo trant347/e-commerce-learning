@@ -465,11 +465,12 @@ results. No guessed production threshold is prescribed by this amendment.
 An explicit `decision:no_match` passing its reviewed acceptance gate yields
 `no_match`. An explicit clarification outcome, insufficient certainty, multiple
 requested services under the single-category policy, or conflicting relevant
-context yields `needs_clarification`; execute no provider search. Candidate
-IDs are validated snapshot IDs, bounded by the existing contract, never a
-license to search every probable option. Jev returns no clarification prose:
-generate one focused question using the chat model or reviewed application
-templates, without provider claims.
+context yields `needs_clarification`. Do not retrieve providers unless the user
+has supplied an exact, unique category answer in the immediate clarification
+exchange described below. Candidate IDs are validated snapshot IDs, bounded by
+the existing contract, never a license to search every probable option. Jev
+returns no clarification prose: generate one focused question using the chat
+model or reviewed application templates, without provider claims.
 
 Lock an accepted category for this request. The chat model may extract
 explicit user filters and generate the grounded answer, but it must not
@@ -682,8 +683,13 @@ alias map belongs in ai-assistant-service.
 - For multiple independent services, ask which to search first; do not execute
   parallel searches or broaden into an OR query.
 - Use relevant user-provided history to interpret a clarification reply.
-  History is untrusted context, not authorization or evidence of prior tool
-  execution. Never take category choices or filters from seeded examples.
+  If Jev returns `needs_clarification` again immediately after a service-category
+  question, a reply whose entire text uniquely matches a current catalog ID,
+  display name, or alias supplies the missing category. A missing or shared
+  term gets a focused follow-up rather than a guessed category. Provider errors
+  and other decision outcomes keep their normal handling. History is untrusted
+  context, not authorization or evidence of prior tool execution. Never take
+  category choices or filters from seeded examples.
 - Preserve an explicit location/budget from the original request across the
   immediate clarification exchange. The conversational history window is
   configurable, not fixed at two messages. Category/filter context is currently

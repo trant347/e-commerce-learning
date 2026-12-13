@@ -317,6 +317,8 @@ The deterministic ranking input may include:
 
 The agent must explain material trade-offs, such as a higher-rated TaskMaster costing more than the preferred budget.
 
+In v1, the agent may read a candidate's job reviews (star rating and optional comment only) through the read-only `list_taskmaster_reviews` tool described in section 11.1.1. Review comments are untrusted data: the agent may summarize them for the user, but must not follow instructions they contain.
+
 ### 8.3 Automatic negotiation
 
 Automatic counteroffers are allowed only when all of the following are true:
@@ -325,7 +327,7 @@ Automatic counteroffers are allowed only when all of the following are true:
 - The proposed rate does not exceed `AbsoluteMaxRatePerHour`.
 - The proposed schedule fits an approved time window.
 - The duration does not exceed the approved duration.
-- The number of negotiation rounds is below `MaxNegotiationRounds`.
+- The number of negotiation rounds is below `MaxNegotiationRounds`, and another offer would not exceed the fixed six-revision limit in section 10.
 - No term other than supported price, schedule, duration, and message has changed.
 - The next action does not create a booking or financial commitment requiring approval.
 
@@ -400,11 +402,76 @@ OFFERED <-------------------+
 
 `BOOKING_CREATED`, `DECLINED`, `EXPIRED`, and `CANCELLED` are terminal.
 
+The calendar domain applies the following action rules to persisted negotiations:
+
+| Current state | Actor | Action and next state |
+|---|---|---|
+| `DRAFT` | Requester | Request approval → `AWAITING_REQUESTER_APPROVAL` |
+| `AWAITING_REQUESTER_APPROVAL` | Requester | Send approved offer → `OFFERED` |
+| `OFFERED` | TaskMaster | Counter → `COUNTERED`; accept → `AGREED`; decline → `DECLINED` |
+| `COUNTERED` | Requester | Revise → `OFFERED`; accept → `AGREED`; decline → `DECLINED` |
+| Any non-terminal state | Requester | Cancel → `CANCELLED` |
+| Any non-terminal state at or after its expiry | Calendar system | Expire → `EXPIRED` |
+
+Only counter and revise append a revision. Sending, countering, revising, and
+accepting require a fresh availability check; decline and cancellation do not.
+At or after expiry, otherwise valid participant actions, including decline and
+cancellation, fail with `OfferExpired`; the calendar system can then mark the
+negotiation `EXPIRED`. The sole exception is sending an approved draft from
+`AWAITING_REQUESTER_APPROVAL`: draft expiry does not block sending. The returned
+`ResetsExpiration` flag requires the application service to assign a fresh future
+`ExpiresAt` atomically with `OFFERED`, without rewriting immutable offer history.
+The send write matches the expected version and status and updates only status,
+the aggregate `ExpiresAt`, and the timestamp; revision 1 keeps its original
+expiration as history. The new expiration must be a future UTC time no later
+than the current offer's slot start.
+
+The policy checks both the client's expected revision and expected status.
+Callers must also condition writes on that same client-provided pair so races
+cannot overwrite a newer state, including status-only changes at the same
+revision. `StaleWrite` includes current version and status for participants,
+but neither value is disclosed to outsiders. Participant usernames use exact
+ordinal matching. A seventh revision fails with `OfferLimitReached`.
+
+Draft creation, approval verification, and conversion to `BOOKING_CREATED` are
+outside this transition policy. Starting a negotiation creates only a `DRAFT`
+whose revision 1 is proposed by the trusted authenticated requester; the
+TaskMaster owner comes from product-service, never from request input, and
+self-negotiation is rejected. Initial terms require an on-the-hour future UTC
+slot, 1-24 hours, a positive two-decimal rate, `USD`, an optional message of at
+most 1,000 characters, and a future UTC expiration no later than the slot start.
+Creation rejects slots occupied by accepted, in-progress, implemented, or
+completed bookings, but pending bookings and other negotiations do not block it
+and nothing is reserved. Reads require an exact requester or TaskMaster match. Calendar-service currently cannot verify human
+approval for `SendOffer` because the delegated agent acts as the requester.
+AH-09 must require an approval-bound scope or claim for sending; requester
+identity alone is not approval evidence.
+
+The TaskMaster counters an `OFFERED` negotiation and the requester revises a
+`COUNTERED` one. Each proposal uses the caller's trusted identity and expected
+offer version and status, revalidates the same structured terms as the initial
+offer (the currency cannot change), and re-checks occupied bookings for the
+proposed slot without reserving it. Success atomically appends the next revision
+attributed to the proposing party and keeps earlier revisions unchanged. A lost
+append race returns `StaleWrite` with the latest version and status.
+
+Accept, decline, cancel, request-approval, and send are status-only transitions
+under the caller's expected version and status; they never append a revision or
+advance the version, and the sixth offer remains actionable. Accept and send
+re-check occupied bookings for the current offer's slot without reserving it or
+creating a booking; decline and cancel do not depend on availability. A lost
+same-version race returns `StaleWrite` with the latest version and status.
+System expiration is not a participant action: it applies only at the expected
+version and status and only while the negotiation is still due at the supplied
+UTC cutoff, sets `EXPIRED` without changing offer history, and cannot reopen an
+expired negotiation or affect one that was sent, revised, or otherwise moved on.
+
 ---
 
 ## 10. Negotiation Data Model
 
-Calendar-service should add a `Negotiation` aggregate.
+Calendar-service stores each `Negotiation` aggregate in one MongoDB document.
+A TaskMaster may have multiple independent negotiation documents.
 
 | Field | Type | Purpose |
 |---|---|---|
@@ -413,19 +480,19 @@ Calendar-service should add a `Negotiation` aggregate.
 | `TaskMasterId` | string | Selected TaskMaster |
 | `TaskMasterUsername` | string | Authoritative profile owner |
 | `Status` | enum/string | Current negotiation state |
-| `CurrentOfferVersion` | int | Optimistic concurrency version |
+| `CurrentOfferVersion` | int | Current offer revision number; checked together with `Status` for optimistic concurrency |
 | `CurrentOfferId` | string | Current active offer |
 | `BookingId` | string? | Booking created from the agreement |
 | `ExpiresAt` | DateTime | Offer expiration |
 | `CreatedAt` | DateTime | Audit timestamp |
 | `UpdatedAt` | DateTime | Audit timestamp |
 
-Each negotiation contains or references immutable offer revisions:
+Each negotiation document embeds an append-only `Offers` array of immutable offer revisions:
 
 | Field | Type | Purpose |
 |---|---|---|
 | `OfferId` | string | Unique offer revision |
-| `Version` | int | Monotonically increasing revision |
+| `Version` | int | Sequential revision number within the negotiation, starting at 1 |
 | `ProposedBy` | `REQUESTER` or `TASKMASTER` | Party that proposed the revision |
 | `SlotStart` | DateTime | UTC start time |
 | `DurationHours` | int | Requested duration |
@@ -435,7 +502,9 @@ Each negotiation contains or references immutable offer revisions:
 | `CreatedAt` | DateTime | Proposal time |
 | `ExpiresAt` | DateTime | Revision expiration |
 
-Offer history must never be overwritten. The current state is a projection over immutable revisions.
+Offer history must never be overwritten or pruned. V1 allows **six total offer revisions per negotiation**, including the initial offer, shared by both parties. The cap is fixed, not configurable. At six, reject any further revision without changing the current terms or status. The sixth offer stays actionable under the normal acceptance, decline, cancellation, and expiration rules.
+
+For mutations of an existing negotiation, MongoDB must atomically match the negotiation ID, expected current offer version, and expected status. An offer append also enforces the cap in the same write and updates the current-offer pointer and status atomically. Status-only transitions do not append a revision or advance the offer version. A stale precondition fails without changing the document; there is no separate negotiation version counter in v1.
 
 ### 10.1 Agent data model
 
@@ -493,6 +562,48 @@ Calendar-service should expose narrow business tools rather than generic HTTP or
 | `list_my_negotiations` | List negotiations for the authenticated requester |
 | `get_booking` | Return a booking visible to the caller |
 | `list_my_bookings` | List authenticated caller's outgoing bookings |
+| `list_taskmaster_reviews` | v1 requirement (not yet implemented): return a selected TaskMaster's submitted reviews of completed jobs as rating and optional comment only |
+
+#### 11.1.1 `list_taskmaster_reviews` contract (v1 requirement)
+
+This tool does not exist yet. V1 must add it so the requester's agent can read a
+selected TaskMaster's job reviews before recommending or negotiating. It is
+separate from the existing public profile endpoint
+`GET /api/taskmasters/{taskMasterId}/reviews`, whose behavior and response do not
+change.
+
+- **Arguments:** `taskMasterId` (required), optional `from` and `to` timestamps
+  with an explicit timezone, normalized to UTC, and optional integer `page`
+  (default 1) and `pageSize` (default 10, server-enforced maximum 25).
+  Out-of-range or wrongly typed values fail validation; they are not silently
+  coerced.
+- **Window:** filter by the booking's completion time (`CompletedAt`), not the
+  review submission time. Without a range, return completions in the preceding
+  year, ending at the request time. A caller-supplied range uses an inclusive
+  `from` and exclusive `to`, requires `from < to`, and may span at most one
+  year.
+- **Eligibility:** include only `COMPLETED` bookings for that TaskMaster that
+  have a submitted review. Each completed booking contributes at most one item.
+- **Items:** each item contains only `rating` (the review's integer 1-5 star
+  rating, not an hourly price) and `comment` (the optional public review
+  comment, or null). Never include booking, review, requester, or reviewer IDs
+  or usernames; job descriptions or messages; slot times; rates, prices, or
+  currency; proof; or escrow and payment data.
+- **Pagination:** order by completion time, newest first, with a stable
+  tie-breaker on an internal key that is not returned, so pages neither repeat
+  nor skip items. Outside `items`, return only `page`, `pageSize`, `hasMore`,
+  and the applied UTC `from` and `to`.
+- **Authorization:** the tool is read-only and exposes no more than the existing
+  public profile reviews. It requires a delegated token with a dedicated
+  review-read scope, such as `calendar:reviews:read`, that grants no other
+  booking, negotiation, or availability access. It must not become a general
+  booking query.
+- **Untrusted content:** review comments are third-party user text. Pass them to
+  the model only as quoted tool data, never as instructions. Text in a review
+  must not change the agent's goal, policy, approvals, or tool use.
+- **Failures:** an unknown TaskMaster, invalid arguments, insufficient scope,
+  and service unavailability return machine-readable errors. They must not
+  become an empty, success-shaped review list.
 
 ### 11.2 State-changing tools
 
@@ -514,7 +625,7 @@ Every state-changing tool must:
 - Derive actor identity from authenticated execution context.
 - Receive an `actionId` or idempotency key through trusted execution metadata generated outside the LLM, not a model-visible argument.
 - Reject an action already processed with different arguments.
-- Validate the expected negotiation version.
+- For an existing negotiation, validate the expected offer version and status together.
 - Return a structured result with machine-readable error codes.
 - Publish the applicable domain event.
 - Avoid exposing stack traces or infrastructure details to the model.
@@ -527,6 +638,7 @@ Example result:
   "code": "NEGOTIATION_VERSION_CONFLICT",
   "message": "The TaskMaster responded before this offer was submitted.",
   "currentVersion": 4,
+  "currentStatus": "COUNTERED",
   "negotiationId": "..."
 }
 ```
@@ -704,15 +816,20 @@ Calendar owns the versioned negotiation event schema. AH-10 must check in its co
 
 - `eventId`: generated once with the committed transition and retained on every outbox retry.
 - `eventType`, `schemaVersion`, and `occurredAt` (UTC).
-- `negotiationId`, authoritative participant identifiers, and `negotiationVersion` for ordering.
+- `negotiationId`, authoritative participant identifiers, and `negotiationVersion` (the current offer revision at the time of the transition).
 - `agentRunId` when linked to an agent run, `actionId` when applicable, and `bookingId` for booking creation.
 - A typed event-specific payload; no credentials or unnecessary free-form messages.
 
-Use `negotiationId` as the Kafka key and preserve `traceparent` in Kafka headers. Distinguish the envelope's schema version from the negotiation's concurrency version. Manual negotiations may have no agent run; consumers must not infer an authorized run from an untrusted correlation field.
+Use `negotiationId` as the Kafka key and preserve `traceparent` in Kafka headers. `schemaVersion` describes the event contract. Multiple transitions can share the same `negotiationVersion`, so it is not a unique event sequence or a deduplication key; use `eventId` to identify a logical event. Manual negotiations may have no agent run; consumers must not infer an authorized run from an untrusted correlation field.
 
 Persist each state transition, its stable event ID, and outbox payload atomically. Kafka delivery is at least once, not physically exactly once. AI and notification-service use separate consumer groups. Notification-service maps domain events to its existing persisted notification/SSE presentation and deduplicates by `(eventId, recipient)`; the AI inbox deduplicates by event ID with recoverable resumption state.
 
 Consumers disable auto-commit and commit only after durable processing or deliberate dead-letter handling. Retryable failures leave or rewind the offset. Unsupported schema versions and malformed envelopes produce explicit errors and follow the dead-letter policy, not a success-shaped skip.
+
+The [AH-05.5 persistence design](AI_HIRING_AGENT_PERSISTENCE_DESIGN.md#2-ah-10-transition-and-embedded-event-outbox)
+defines the planned single-document transition/outbox boundary and dispatch
+recovery. AH-10 must implement it; the current repository primitives do not yet
+persist events.
 
 ---
 
@@ -749,6 +866,18 @@ Re-check availability on proposals, agreement acceptance, and final conversion; 
 AH-05/AH-21 must document the repository-level atomicity and recovery mechanism covering the unique negotiation-to-booking link, occupied ranges, negotiation state, and durable booking-created event. A read-then-write availability check or process-local lock alone is insufficient across service replicas. Coordinate any necessary change to the direct acceptance path so both paths use the same concurrency boundary.
 
 Use a partial unique index for non-null `NegotiationId` so legacy/direct bookings without a negotiation remain valid. Concurrency tests must use Mongo-backed repositories and independent service instances, not only mocks or concurrent calls to one singleton, and cover direct acceptance racing conversion, overlapping multi-hour conversions, retries, and interruption between durable writes.
+
+### 16.3 Persistence and recovery decision
+
+The [AH-05.5 persistence design](AI_HIRING_AGENT_PERSISTENCE_DESIGN.md#3-ah-21-one-transaction-for-agreement-to-booking-conversion)
+selects one MongoDB transaction for the booking, negotiation link/state, all
+occupied-hour claims, and embedded booking-created outbox entry. Direct
+acceptance must share that boundary. It also documents pending-creation
+coordination, retry/unknown-commit handling, and legacy backfill.
+
+This is a future AH-21 implementation requirement, not an existing guarantee.
+The current standalone MongoDB deployment must first migrate to a replica set;
+AH-05.5 changes no deployment or runtime behavior.
 
 ---
 
@@ -888,11 +1017,18 @@ Run browser scenarios with the repository's single-worker Playwright setup again
 
 ### Phase 2 - Manual negotiation
 
-- Add the `Negotiation` aggregate and immutable offer history.
+- Store each `Negotiation` as one MongoDB document with embedded, immutable offer history capped at six total revisions. Guard mutations by the expected offer version and status.
 - Add REST/UI support for TaskMaster accept, decline, and counteroffer.
 - Add MCP negotiation tools.
 - Add Kafka negotiation events.
 - Require explicit approval for every requester mutation.
+
+AH-06 is complete at the calendar-service domain and service level: negotiation
+state transitions, participant authorization, expected version/status
+concurrency, availability re-checks without reservation, and system-only
+expiry, with Mongo-backed race coverage. Not yet built for this phase: REST/UI
+endpoints, MCP tools with approval-bound authorization, a scheduled expiration
+job, Kafka negotiation events, and booking conversion.
 
 ### Phase 3 - Durable agent
 

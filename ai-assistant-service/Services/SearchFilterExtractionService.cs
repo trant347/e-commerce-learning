@@ -80,7 +80,10 @@ public sealed class SearchFilterExtractionService
                 "The hard value must be a JSON object keyed by field, never an array; for example, " +
                 "{\"location\":{\"value\":\"Chicago\",\"evidence\":\"Chicago\",\"unit\":\"place\"}}. " +
                 "Each hard field is {value,evidence,unit}; location uses unit 'place', rates 'usd_per_hour', rating 'rating_0_5'. " +
-                "Evidence must be an exact substring of a user message. Numeric rates require explicit hourly USD units; " +
+                "Evidence must be an exact substring of a user message. " +
+                "When the current reply only clarifies the service for the same search, retain explicit filters " +
+                "from the earlier user request, including an explicitly stated city without a state. " +
+                "Numeric rates require explicit hourly USD units; " +
                 "total-job budgets must go in unsupportedHard if mandatory. Soft preferences must never become hard filters. " +
                 "Qualitative price preferences such as cheapest, lowest price or most affordable are not hard constraints; " +
                 "when they have no numeric value, omit them from both soft and unsupportedHard. " +

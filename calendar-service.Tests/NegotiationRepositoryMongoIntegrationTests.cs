@@ -1,5 +1,9 @@
 using calendar_service.Model;
+using calendar_service.Services;
+using calendar_service.Services.Clients;
+using calendar_service.Services.Contracts;
 using calendar_service.Services.DAO;
+using calendar_service.Services.Implementation;
 using MongoDB.Bson;
 using MongoDB.Driver;
 using Moq;
@@ -348,6 +352,54 @@ namespace calendar_service.Tests
         }
 
         [MongoNegotiationFact]
+        public async Task CounterOffer_CompetingServiceInstancesOnlyOneAppendsAndLoserSeesLatestState()
+        {
+            var original = InitialNegotiation();
+            await Repository().CreateAsync(original);
+            var slot = new DateTime(2026, 12, 12, 9, 0, 0, DateTimeKind.Utc);
+            var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            async Task<object> CounterAfterStartAsync(decimal rate)
+            {
+                var bookings = new Mock<IBookingService>();
+                bookings.Setup(b => b.GetOccupiedBookingsAsync(
+                        It.IsAny<string>(), It.IsAny<DateTime>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
+                    .ReturnsAsync(new List<Booking>());
+                var service = new NegotiationService(
+                    Repository(), Mock.Of<ITaskMasterApiClient>(), bookings.Object,
+                    new FixedClock(original.CreatedAt.AddHours(1)));
+                await start.Task;
+                try
+                {
+                    return await service.CounterOfferAsync(
+                        original.Id, original.TaskMasterUsername, 1, Negotiation.StatusOffered,
+                        new ProposeOfferRequest(slot, 2, rate, "USD", slot.AddDays(-1)));
+                }
+                catch (NegotiationDomainException ex)
+                {
+                    return ex;
+                }
+            }
+
+            var first = CounterAfterStartAsync(50m);
+            var second = CounterAfterStartAsync(60m);
+            start.SetResult();
+            var results = await Task.WhenAll(first, second);
+
+            var winner = Assert.Single(results.OfType<Negotiation>());
+            var loser = Assert.Single(results.OfType<NegotiationDomainException>());
+            Assert.Equal(NegotiationError.StaleWrite, loser.Error);
+            Assert.Equal((2, Negotiation.StatusCountered), (loser.CurrentVersion, loser.CurrentStatus));
+
+            var stored = await Repository().GetByIdAsync(original.Id);
+            Assert.NotNull(stored);
+            Assert.Equal(winner.ToBsonDocument(), stored.ToBsonDocument());
+            Assert.Equal(2, stored.Offers.Count);
+            Assert.Equal(original.Offers[0], stored.Offers[0]);
+            Assert.Equal(OfferRevision.ProposedByTaskMaster, stored.Offers[1].ProposedBy);
+        }
+
+        [MongoNegotiationFact]
         public async Task TryAppendOffer_StaleStateOrRepeatedOfferIdLeavesDocumentUnchanged()
         {
             var current = await CreateAtVersionAsync(2);
@@ -559,6 +611,186 @@ namespace calendar_service.Tests
             Assert.Equal(winner.ToBsonDocument(), await RawAsync(current.Id));
         }
 
+        [MongoNegotiationFact]
+        public async Task TryUpdateStatusAndExpiration_ChangesOnlyStatusExpirationAndTimestamp()
+        {
+            var current = InitialNegotiation(status: Negotiation.StatusAwaitingRequesterApproval);
+            await Repository().CreateAsync(current);
+            var before = await RawAsync(current.Id);
+            var fresh = current.ExpiresAt.AddHours(5);
+            var repository = Repository();
+
+            Assert.Null(await repository.TryUpdateStatusAndExpirationAsync(
+                current.Id, 1, Negotiation.StatusDraft, Negotiation.StatusOffered, fresh));
+            Assert.Null(await repository.TryUpdateStatusAndExpirationAsync(
+                current.Id, 2, current.Status, Negotiation.StatusOffered, fresh));
+            await Assert.ThrowsAsync<ArgumentException>(() => repository.TryUpdateStatusAndExpirationAsync(
+                current.Id, 1, current.Status, Negotiation.StatusOffered, DateTime.SpecifyKind(fresh, DateTimeKind.Unspecified)));
+            Assert.Equal(before, await RawAsync(current.Id));
+
+            var updated = await repository.TryUpdateStatusAndExpirationAsync(
+                current.Id, 1, current.Status, Negotiation.StatusOffered, fresh);
+
+            Assert.NotNull(updated);
+            var expected = before.DeepClone().AsBsonDocument;
+            expected["Status"] = Negotiation.StatusOffered;
+            expected["ExpiresAt"] = new BsonDateTime(fresh);
+            expected["UpdatedAt"] = new BsonDateTime(updated.UpdatedAt);
+            Assert.Equal(expected, await RawAsync(current.Id));
+            Assert.Equal(current.Offers[0], Assert.Single(updated.Offers));
+            Assert.Null(await Repository().TryUpdateStatusAndExpirationAsync(
+                current.Id, 1, current.Status, Negotiation.StatusOffered, fresh));
+        }
+
+        [MongoNegotiationFact]
+        public async Task AcceptAndCancel_CompetingServiceInstancesAtSameVersionOnlyOneWins()
+        {
+            var original = InitialNegotiation();
+            await Repository().CreateAsync(original);
+            var before = await RawAsync(original.Id);
+            var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            async Task<object> ActAfterStartAsync(bool accept)
+            {
+                var bookings = new Mock<IBookingService>();
+                bookings.Setup(b => b.GetOccupiedBookingsAsync(
+                        It.IsAny<string>(), It.IsAny<DateTime>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
+                    .ReturnsAsync(new List<Booking>());
+                var service = new NegotiationService(
+                    Repository(), Mock.Of<ITaskMasterApiClient>(), bookings.Object,
+                    new FixedClock(original.CreatedAt.AddHours(1)));
+                await start.Task;
+                try
+                {
+                    return accept
+                        ? await service.AcceptAsync(original.Id, original.TaskMasterUsername, 1, Negotiation.StatusOffered)
+                        : await service.CancelAsync(original.Id, original.RequesterUsername, 1, Negotiation.StatusOffered);
+                }
+                catch (NegotiationDomainException ex)
+                {
+                    return ex;
+                }
+            }
+
+            var accepted = ActAfterStartAsync(true);
+            var cancelled = ActAfterStartAsync(false);
+            start.SetResult();
+            var results = await Task.WhenAll(accepted, cancelled);
+
+            var winner = Assert.Single(results.OfType<Negotiation>());
+            var loser = Assert.Single(results.OfType<NegotiationDomainException>());
+            Assert.Contains(winner.Status, new[] { Negotiation.StatusAgreed, Negotiation.StatusCancelled });
+            Assert.Equal(NegotiationError.StaleWrite, loser.Error);
+            Assert.Equal((1, winner.Status), (loser.CurrentVersion, loser.CurrentStatus));
+            var expected = before.DeepClone().AsBsonDocument;
+            expected["Status"] = winner.Status;
+            expected["UpdatedAt"] = new BsonDateTime(winner.UpdatedAt);
+            Assert.Equal(expected, await RawAsync(original.Id));
+        }
+
+        [MongoNegotiationFact]
+        public async Task Expire_OfferSixAtExactCutoffKeepsHistoryAndAllowsNoFurtherRevision()
+        {
+            var current = await CreateAtVersionAsync(Negotiation.MaxOfferRevisions);
+            var before = await RawAsync(current.Id);
+            var cutoff = current.ExpiresAt;
+            var service = ServiceAt(cutoff);
+
+            Assert.Equal(NegotiationError.InvalidTransition, (await Assert.ThrowsAsync<NegotiationDomainException>(
+                () => service.ExpireAsync(current.Id, current.CurrentOfferVersion, current.Status, cutoff.AddTicks(-1)))).Error);
+            Assert.Equal(before, await RawAsync(current.Id));
+
+            var expired = await service.ExpireAsync(current.Id, current.CurrentOfferVersion, current.Status, cutoff);
+
+            Assert.Equal(Negotiation.StatusExpired, expired.Status);
+            var expected = before.DeepClone().AsBsonDocument;
+            expected["Status"] = Negotiation.StatusExpired;
+            expected["UpdatedAt"] = new BsonDateTime(expired.UpdatedAt);
+            Assert.Equal(expected, await RawAsync(current.Id));
+
+            var slot = new DateTime(2027, 1, 10, 9, 0, 0, DateTimeKind.Utc);
+            var revise = await Assert.ThrowsAsync<NegotiationDomainException>(() => service.ReviseOfferAsync(
+                current.Id, current.RequesterUsername, Negotiation.MaxOfferRevisions, Negotiation.StatusExpired,
+                new ProposeOfferRequest(slot, 2, 50m, "USD", slot.AddHours(-1))));
+            Assert.Equal(NegotiationError.InvalidTransition, revise.Error);
+            Assert.Null(await Repository().TryAppendOfferAsync(
+                current.Id, Negotiation.MaxOfferRevisions, Negotiation.StatusExpired, NextOffer(current), Negotiation.StatusOffered));
+            Assert.Equal(expected, await RawAsync(current.Id));
+        }
+
+        [MongoNegotiationFact]
+        public async Task Expire_StaleSnapshotCannotExpireNewerRevisionOrNotYetDueState()
+        {
+            var snapshot = InitialNegotiation();
+            await Repository().CreateAsync(snapshot);
+            var cutoff = snapshot.ExpiresAt;
+            Assert.NotNull(await Repository().TryAppendOfferAsync(
+                snapshot.Id, 1, snapshot.Status, NextOffer(snapshot), Negotiation.StatusCountered));
+            var before = await RawAsync(snapshot.Id);
+
+            var error = await Assert.ThrowsAsync<NegotiationDomainException>(
+                () => ServiceAt(cutoff).ExpireAsync(snapshot.Id, 1, Negotiation.StatusOffered, cutoff));
+            Assert.Equal(NegotiationError.StaleWrite, error.Error);
+            Assert.Equal((2, Negotiation.StatusCountered), (error.CurrentVersion, error.CurrentStatus));
+            Assert.Null(await Repository().TryExpireAsync(snapshot.Id, 1, Negotiation.StatusOffered, cutoff));
+            Assert.Null(await Repository().TryExpireAsync(snapshot.Id, 2, Negotiation.StatusCountered, cutoff));
+            Assert.Equal(before, await RawAsync(snapshot.Id));
+        }
+
+        [MongoNegotiationFact]
+        public async Task Expire_RacingApprovedSendOnlyOneWinsAndNeitherReopensOrTouchesTheOther()
+        {
+            var draftExpiry = new DateTime(2026, 12, 11, 12, 0, 0, DateTimeKind.Utc);
+            var original = InitialNegotiation(status: Negotiation.StatusAwaitingRequesterApproval, expiresAt: draftExpiry);
+            await Repository().CreateAsync(original);
+            var now = draftExpiry.AddHours(1);
+            var fresh = original.Offers[0].SlotStart.AddHours(-1);
+            var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            async Task<object> AfterStartAsync(Func<NegotiationService, Task<Negotiation>> action)
+            {
+                var service = ServiceAt(now);
+                await start.Task;
+                try { return await action(service); }
+                catch (NegotiationDomainException ex) { return ex; }
+            }
+            Task<Negotiation> Send(NegotiationService s) => s.SendOfferAsync(
+                original.Id, original.RequesterUsername, 1, Negotiation.StatusAwaitingRequesterApproval, fresh);
+            Task<Negotiation> Expire(NegotiationService s) => s.ExpireAsync(
+                original.Id, 1, Negotiation.StatusAwaitingRequesterApproval, now);
+
+            var sent = AfterStartAsync(Send);
+            var expired = AfterStartAsync(Expire);
+            start.SetResult();
+            var results = await Task.WhenAll(sent, expired);
+
+            var winner = Assert.Single(results.OfType<Negotiation>());
+            var loser = Assert.Single(results.OfType<NegotiationDomainException>());
+            Assert.Equal(NegotiationError.StaleWrite, loser.Error);
+            Assert.Equal((1, winner.Status), (loser.CurrentVersion, loser.CurrentStatus));
+            Assert.Equal(original.Offers.ToArray(), winner.Offers.ToArray());
+            Assert.Equal(
+                winner.Status == Negotiation.StatusOffered ? fresh : draftExpiry,
+                winner.ExpiresAt);
+            var afterRace = await RawAsync(original.Id);
+            Assert.Equal(winner.ToBsonDocument(), afterRace);
+
+            var retry = await Assert.ThrowsAsync<NegotiationDomainException>(() => winner.Status == Negotiation.StatusOffered
+                ? Expire(ServiceAt(now)) : Send(ServiceAt(now)));
+            Assert.Equal(NegotiationError.StaleWrite, retry.Error);
+            Assert.Equal(afterRace, await RawAsync(original.Id));
+        }
+
+        private NegotiationService ServiceAt(DateTime utcNow)
+        {
+            var bookings = new Mock<IBookingService>();
+            bookings.Setup(b => b.GetOccupiedBookingsAsync(
+                    It.IsAny<string>(), It.IsAny<DateTime>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(new List<Booking>());
+            return new NegotiationService(
+                Repository(), Mock.Of<ITaskMasterApiClient>(), bookings.Object, new FixedClock(utcNow));
+        }
+
         private async Task<Negotiation> CreateAtVersionAsync(int version)
         {
             var repository = Repository();
@@ -585,6 +817,11 @@ namespace calendar_service.Tests
             CreatedAt = current.CreatedAt.AddMinutes(current.CurrentOfferVersion),
             ExpiresAt = current.ExpiresAt.AddHours(1)
         };
+
+        private sealed class FixedClock(DateTime utcNow) : TimeProvider
+        {
+            public override DateTimeOffset GetUtcNow() => new(utcNow);
+        }
 
         private NegotiationRepository Repository()
         {

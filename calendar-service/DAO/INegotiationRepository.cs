@@ -17,6 +17,11 @@ namespace calendar_service.Services.DAO
             string id, int expectedOfferVersion, string expectedStatus,
             string newStatus, CancellationToken cancellationToken = default);
 
+        /// <summary>Atomically changes status and the aggregate expiration without touching offer history, or returns null if the expected state does not match.</summary>
+        Task<Negotiation?> TryUpdateStatusAndExpirationAsync(
+            string id, int expectedOfferVersion, string expectedStatus,
+            string newStatus, DateTime newExpiresAtUtc, CancellationToken cancellationToken = default);
+
         Task<List<Negotiation>> ListForRequesterAsync(
             string requesterUsername, CancellationToken cancellationToken = default);
         Task<List<Negotiation>> ListForTaskMasterAsync(
@@ -25,5 +30,10 @@ namespace calendar_service.Services.DAO
         /// <summary>Returns non-terminal negotiations whose current offer expires at or before cutoffUtc.</summary>
         Task<List<Negotiation>> FindDueForExpirationAsync(
             DateTime cutoffUtc, CancellationToken cancellationToken = default);
+
+        /// <summary>Atomically marks a negotiation EXPIRED only if its version and status still match and it is due at cutoffUtc; otherwise returns null.</summary>
+        Task<Negotiation?> TryExpireAsync(
+            string id, int expectedOfferVersion, string expectedStatus, DateTime cutoffUtc,
+            CancellationToken cancellationToken = default);
     }
 }

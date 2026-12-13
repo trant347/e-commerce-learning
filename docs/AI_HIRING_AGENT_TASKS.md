@@ -204,35 +204,110 @@ answers. The old REST client and `get_bookings` registration are removed.
 
 ## Phase 2 - Manual negotiation
 
-### [ ] AH-05 - Add the negotiation aggregate and persistence
+### [x] AH-05 - Add the negotiation aggregate and persistence
 
 **Estimate:** 1-2 weeks  
 **Dependencies:** None  
 **Primary service:** `calendar-service`
 
-**Scope**
+AH-05 supplies the persistence operations. AH-06 owns the state machine and
+participant authorization. Add Mongo-backed tests with each persistence chunk.
 
-- Add the `Negotiation` aggregate and immutable offer revisions from the spec.
-- Store requester and TaskMaster identities, current version, status, expiration,
-  and optional booking ID.
-- Add MongoDB indexes for participant queries and expiration processing.
-- Keep offer history append-only.
-- Document the spec section 16 reconciliation: negotiations own terms before
-  conversion; bookings own frozen payment terms afterward. Open negotiations,
-  including agreed-but-unconverted ones, do not reserve slots.
-- Plan the repository-level atomicity/recovery boundary for immutable revisions,
-  conversion links, occupied ranges, and event outbox writes with AH-10/AH-21.
+#### [x] AH-05.1 - Models and storage
 
-**Acceptance criteria**
+- Define `Negotiation` and immutable `OfferRevision`. Store each negotiation as
+  one MongoDB document with embedded offers. A TaskMaster can have many
+  independent negotiations.
+- Add repository operations to create a negotiation and retrieve it by ID.
+- **Done when:** A negotiation with its initial offer (revision 1) round-trips
+  through MongoDB, preserving participant identities, current offer ID and
+  version, status, exact monetary values, timestamps, expiration, and optional
+  booking ID.
 
-- Offer revisions have monotonically increasing versions.
-- Existing revisions cannot be overwritten through repository APIs.
-- Participant, status, timestamp, and expiration fields round-trip correctly.
-- Mongo-backed repository tests cover creation, retrieval, concurrent updates,
-  and history using independent service instances, not only singleton/mocked
-  service tests.
+**Completion evidence:** `NegotiationRepositoryMongoIntegrationTests` exercises
+create/read operations against MongoDB through independent repository instances.
+It covers embedded immutable revisions, exact Decimal128 monetary storage, UTC
+timestamps, optional fields, independent negotiations for one TaskMaster, initial
+revision consistency, and duplicate-ID rejection without replacing history.
 
-### [ ] AH-06 - Implement negotiation state transitions
+#### [x] AH-05.2 - Queries and indexes
+
+- Add repository queries for requester and TaskMaster lists and for negotiations
+  due for expiration. Add regular MongoDB indexes for those queries.
+- Do not use a TTL index or implement an expiration worker here. Offer expiration
+  changes status; it does not delete the negotiation or its history.
+- **Done when:** Mongo-backed tests verify that participant lists return the
+  correct negotiations and due records can still be retrieved with their history.
+
+**Completion evidence:** `NegotiationRepositoryMongoIntegrationTests` covers
+role-specific participant lists with deterministic newest-first ordering,
+regular compound indexes without TTL or participant uniqueness, and read-only
+expiration lookup. The due query uses the current aggregate's `ExpiresAt` at or
+before the supplied cutoff for non-terminal states (including `AGREED`), excludes
+terminal states and future deadlines, and preserves complete offer history.
+
+#### [x] AH-05.3 - Atomic offer append
+
+- Match the negotiation ID, expected offer version, and expected status in one
+  MongoDB write. In that same write, enforce the fixed v1 cap of six total offers
+  shared by both parties (including the initial offer), append the next
+  sequential revision, and advance the current offer ID, version, and status.
+- Do not expose repository operations that replace or remove existing revisions.
+- **Done when:** With two independent repository instances racing to append
+  against the same negotiation, only one wins. A stale version or status, or an
+  attempted seventh revision, leaves the document unchanged. Earlier revisions
+  remain intact.
+
+**Completion evidence:** `TryAppendOfferAsync` uses one MongoDB
+`FindOneAndUpdate` to match ID, expected offer version/status, consistent history
+length, the fixed six-offer cap, and an unused offer ID. It pushes the immutable
+revision and updates the current offer pointer, version, status, expiration,
+and timestamp together. `NegotiationRepositoryMongoIntegrationTests` covers
+competing independent repositories (including two attempts at revision six),
+unchanged stale/capped writes, sequential numbering, and intact earlier history.
+State-machine and participant authorization remain AH-06 responsibilities.
+
+#### [x] AH-05.4 - Atomic status update
+
+- Add an internal status-only write that matches the negotiation ID, expected
+  offer version, and expected status in MongoDB. Update the status and timestamp
+  without creating an offer revision or adding a separate negotiation version.
+- **Done when:** Mongo-backed tests with independent repository instances verify
+  that only one competing write succeeds from the same expected state. A valid
+  status-only write still succeeds at offer six without changing its terms,
+  version, or history.
+
+**Completion evidence:** `TryUpdateStatusAsync` atomically matches ID, expected
+offer version, and expected status, updating only `Status` and `UpdatedAt`.
+No-op status requests are rejected so a successful write invalidates its original
+status precondition. `NegotiationRepositoryMongoIntegrationTests` covers
+independent competing repositories, status updates racing offer appends, unchanged
+stale/retried writes, and successful updates at offer six with unchanged terms,
+offer pointers, versions, expiration, and history. No endpoint or separate
+negotiation version was added; AH-06 still owns state-machine authorization.
+
+#### [x] AH-05.5 - Document future atomic writes and recovery
+
+- Document the repository-level atomicity and recovery boundary for AH-10:
+  persist the transition (including any new immutable revision) and its event
+  outbox entry together.
+- Document the boundary for AH-21: commit the negotiation state, unique booking
+  link, occupied time ranges, and booking-created outbox entry together. Explain
+  how failures and retries avoid partial state. Do not implement either feature
+  in AH-05.
+- **Done when:** The design explains both boundaries and preserves the spec
+  section 16 rules: negotiations own terms before conversion; bookings own
+  frozen payment terms afterward; open negotiations, including
+  agreed-but-unconverted ones, do not reserve slots.
+
+**Completion evidence:** [Persistence and recovery design](AI_HIRING_AGENT_PERSISTENCE_DESIGN.md)
+records AH-10's embedded transition/event outbox and AH-21's transactional booking
+link, occupied-hour claims, and booking-created event. It covers shared direct
+acceptance/pending-creation coordination, failure and retry recovery, immutable
+price authority, and the future replica-set/backfill prerequisites. Spec sections
+15.1 and 16.3 link to the decision. AH-10/AH-21 remain unimplemented.
+
+### [x] AH-06 - Implement negotiation state transitions
 
 **Estimate:** 1-2 weeks  
 **Dependencies:** AH-05  
@@ -245,11 +320,20 @@ answers. The old REST client and `get_bookings` registration are removed.
 - Enforce the state machine and participant authorization.
 - Validate TaskMaster ownership, availability, duration, currency, rate, and
   offer expiration.
-- Apply optimistic concurrency using the expected offer version.
+- Apply optimistic concurrency using the client's expected offer version and
+  status, including status-only transitions, which do not advance the offer
+  version.
+- Treat the sixth offer like any other current offer for acceptance, decline,
+  cancellation, and expiration. Return a typed error for a seventh revision.
 - Re-check availability on proposals and agreement acceptance without reserving
   slots. Loss of availability must not prevent decline/cancellation.
 - Preserve direct-booking duplicate-request rules and allow open negotiations
   alongside direct pending bookings. Never silently revise agreed terms.
+- AH-06.4 must atomically set `OFFERED` and a fresh future `ExpiresAt` when
+  sending an approved draft, guarded by the client's expected version/status.
+  Honor the policy's `ResetsExpiration` flag: draft expiry must not block sending,
+  and immutable revision history must not be rewritten. Other expired actions,
+  including decline/cancel, fail with `OfferExpired` pending system expiration.
 
 **Acceptance criteria**
 
@@ -261,6 +345,24 @@ answers. The old REST client and `get_bookings` registration are removed.
 - Mongo-backed race tests prove stale writes fail. Availability conflicts do not
   rewrite terms; replacement agreed terms require a new offer/negotiation and
   approval.
+
+**Completion evidence:** `NegotiationTransitionRules` defines the actor/state
+matrix and typed `NegotiationDomainException` errors. `NegotiationService`
+starts drafts with an authoritative TaskMaster owner, gives exact-participant
+reads, and handles counter/revise, request approval, approved send, accept,
+decline, cancel, and system-only expiry. Every mutation checks the caller's
+expected offer version and status and writes through AH-05's conditional
+repository operations. Send atomically sets `OFFERED` and a fresh `ExpiresAt`,
+and expiry applies only while the negotiation is still due. Availability uses
+only occupied bookings, never reserves, and direct-booking code is unchanged.
+`NegotiationTransitionRulesTests` and `NegotiationServiceTests` cover every
+transition and the main rejection paths. `NegotiationRepositoryMongoIntegrationTests`
+covers independent service instances racing to counter, accept versus cancel,
+and send versus expire, plus offer-six expiry with intact history. The calendar
+suite passed against MongoDB 6 (444 passed, 0 failed). Out of scope and still
+open: REST/UI (AH-07/AH-08), MCP tools and approval-bound send authorization
+(AH-09), scheduled expiration, event publishing (AH-10), and booking conversion
+(AH-21).
 
 ### [ ] AH-07 - Add requester negotiation REST APIs
 
@@ -278,7 +380,8 @@ answers. The old REST client and `get_bookings` registration are removed.
 
 **Acceptance criteria**
 
-- Requester endpoints enforce ownership and expected-version checks.
+- Requester mutations enforce ownership and expected offer version/status checks
+  when acting on an existing negotiation.
 - Responses include current terms, status, version, expiration, and history.
 - HTTP status codes distinguish validation, authorization, not-found, conflict,
   and infrastructure failures.
@@ -295,7 +398,7 @@ answers. The old REST client and `get_bookings` registration are removed.
 - Add TaskMaster endpoints for listing offers and accepting, declining, or
   countering the current offer.
 - Add frontend views for incoming negotiations and immutable offer history.
-- Require the expected negotiation version for every response.
+- Require the expected offer version and status for every response.
 - Clearly distinguish draft, offered, countered, agreed, and terminal states.
 - Keep TaskMaster actions REST/UI-only in v1; do not add TaskMaster-side agent
   tools. Align React requests, BFF routes, and calendar controllers.
@@ -318,8 +421,13 @@ answers. The old REST client and `get_bookings` registration are removed.
 - Add `get_negotiation`, `list_my_negotiations`, `start_negotiation`,
   `revise_negotiation_offer`, `accept_counteroffer`,
   `decline_counteroffer`, and `cancel_negotiation`.
-- Require delegated identity, appropriate scopes, expected versions, and stable
-  action IDs for mutations via AH-02's trusted metadata, never model arguments.
+- Require delegated identity, appropriate scopes, and stable action IDs for
+  mutations via AH-02's trusted metadata, never model arguments. Check the
+  expected offer version and status when mutating an existing negotiation.
+- Require an approval-bound scope or claim for sending an approved offer.
+  Calendar-service cannot currently distinguish human approval from the
+  delegated agent acting as the requester; requester identity alone is not
+  sufficient approval evidence. Approval verification is deferred from AH-06.1.
 - Preserve JSON types across `IToolDefinition`, `ToolRegistry`, and
   `McpRemoteTool`, binding hiring parameters to explicit domain DTOs.
 - Validate bounded decimals, integer versions/durations, explicit-timezone dates
@@ -333,7 +441,7 @@ answers. The old REST client and `get_bookings` registration are removed.
 - The requester agent cannot execute TaskMaster actions.
 - Repeating an action ID with identical arguments returns the prior result.
 - Reusing an action ID with different arguments is rejected.
-- Version conflicts return the current negotiation version.
+- Stale-write conflicts return the current offer version and status.
 - Missing values, wrong types, placeholders, malformed arrays/objects, overflow,
   invalid times, and unsupported precision produce typed validation errors before
   any mutation. Simplified model schemas never replace authoritative validation.
@@ -353,7 +461,9 @@ answers. The old REST client and `get_bookings` registration are removed.
 - Define the calendar-owned envelope: stable `eventId`, `eventType`,
   `schemaVersion`, UTC `occurredAt`, `negotiationId`, participant identifiers,
   `negotiationVersion`, and applicable `agentRunId`, `actionId`, and `bookingId`.
-  Keep schema and concurrency versions distinct; use typed event payloads.
+  `negotiationVersion` records the current offer revision and may repeat across
+  status-only transitions. Keep it distinct from `schemaVersion` and use
+  `eventId`, not the offer revision, for deduplication. Use typed event payloads.
 - Check in schema/contracts and fixtures for producer and consumer contract tests.
   AH-17 consumes this contract; AH-21 adds booking-created event publication.
 - Persist transitions, generated event IDs, and outbox payloads atomically.
