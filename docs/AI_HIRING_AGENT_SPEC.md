@@ -327,7 +327,7 @@ Automatic counteroffers are allowed only when all of the following are true:
 - The proposed rate does not exceed `AbsoluteMaxRatePerHour`.
 - The proposed schedule fits an approved time window.
 - The duration does not exceed the approved duration.
-- The number of negotiation rounds is below `MaxNegotiationRounds`.
+- The number of negotiation rounds is below `MaxNegotiationRounds`, and another offer would not exceed the fixed six-revision limit in section 10.
 - No term other than supported price, schedule, duration, and message has changed.
 - The next action does not create a booking or financial commitment requiring approval.
 
@@ -470,7 +470,8 @@ expired negotiation or affect one that was sent, revised, or otherwise moved on.
 
 ## 10. Negotiation Data Model
 
-Calendar-service should add a `Negotiation` aggregate.
+Calendar-service stores each `Negotiation` aggregate in one MongoDB document.
+A TaskMaster may have multiple independent negotiation documents.
 
 | Field | Type | Purpose |
 |---|---|---|
@@ -479,19 +480,19 @@ Calendar-service should add a `Negotiation` aggregate.
 | `TaskMasterId` | string | Selected TaskMaster |
 | `TaskMasterUsername` | string | Authoritative profile owner |
 | `Status` | enum/string | Current negotiation state |
-| `CurrentOfferVersion` | int | Optimistic concurrency version |
+| `CurrentOfferVersion` | int | Current offer revision number; checked together with `Status` for optimistic concurrency |
 | `CurrentOfferId` | string | Current active offer |
 | `BookingId` | string? | Booking created from the agreement |
 | `ExpiresAt` | DateTime | Offer expiration |
 | `CreatedAt` | DateTime | Audit timestamp |
 | `UpdatedAt` | DateTime | Audit timestamp |
 
-Each negotiation contains or references immutable offer revisions:
+Each negotiation document embeds an append-only `Offers` array of immutable offer revisions:
 
 | Field | Type | Purpose |
 |---|---|---|
 | `OfferId` | string | Unique offer revision |
-| `Version` | int | Monotonically increasing revision |
+| `Version` | int | Sequential revision number within the negotiation, starting at 1 |
 | `ProposedBy` | `REQUESTER` or `TASKMASTER` | Party that proposed the revision |
 | `SlotStart` | DateTime | UTC start time |
 | `DurationHours` | int | Requested duration |
@@ -501,7 +502,9 @@ Each negotiation contains or references immutable offer revisions:
 | `CreatedAt` | DateTime | Proposal time |
 | `ExpiresAt` | DateTime | Revision expiration |
 
-Offer history must never be overwritten. The current state is a projection over immutable revisions.
+Offer history must never be overwritten or pruned. V1 allows **six total offer revisions per negotiation**, including the initial offer, shared by both parties. The cap is fixed, not configurable. At six, reject any further revision without changing the current terms or status. The sixth offer stays actionable under the normal acceptance, decline, cancellation, and expiration rules.
+
+For mutations of an existing negotiation, MongoDB must atomically match the negotiation ID, expected current offer version, and expected status. An offer append also enforces the cap in the same write and updates the current-offer pointer and status atomically. Status-only transitions do not append a revision or advance the offer version. A stale precondition fails without changing the document; there is no separate negotiation version counter in v1.
 
 ### 10.1 Agent data model
 
@@ -622,7 +625,7 @@ Every state-changing tool must:
 - Derive actor identity from authenticated execution context.
 - Receive an `actionId` or idempotency key through trusted execution metadata generated outside the LLM, not a model-visible argument.
 - Reject an action already processed with different arguments.
-- Validate the expected negotiation version.
+- For an existing negotiation, validate the expected offer version and status together.
 - Return a structured result with machine-readable error codes.
 - Publish the applicable domain event.
 - Avoid exposing stack traces or infrastructure details to the model.
@@ -635,6 +638,7 @@ Example result:
   "code": "NEGOTIATION_VERSION_CONFLICT",
   "message": "The TaskMaster responded before this offer was submitted.",
   "currentVersion": 4,
+  "currentStatus": "COUNTERED",
   "negotiationId": "..."
 }
 ```
@@ -812,15 +816,20 @@ Calendar owns the versioned negotiation event schema. AH-10 must check in its co
 
 - `eventId`: generated once with the committed transition and retained on every outbox retry.
 - `eventType`, `schemaVersion`, and `occurredAt` (UTC).
-- `negotiationId`, authoritative participant identifiers, and `negotiationVersion` for ordering.
+- `negotiationId`, authoritative participant identifiers, and `negotiationVersion` (the current offer revision at the time of the transition).
 - `agentRunId` when linked to an agent run, `actionId` when applicable, and `bookingId` for booking creation.
 - A typed event-specific payload; no credentials or unnecessary free-form messages.
 
-Use `negotiationId` as the Kafka key and preserve `traceparent` in Kafka headers. Distinguish the envelope's schema version from the negotiation's concurrency version. Manual negotiations may have no agent run; consumers must not infer an authorized run from an untrusted correlation field.
+Use `negotiationId` as the Kafka key and preserve `traceparent` in Kafka headers. `schemaVersion` describes the event contract. Multiple transitions can share the same `negotiationVersion`, so it is not a unique event sequence or a deduplication key; use `eventId` to identify a logical event. Manual negotiations may have no agent run; consumers must not infer an authorized run from an untrusted correlation field.
 
 Persist each state transition, its stable event ID, and outbox payload atomically. Kafka delivery is at least once, not physically exactly once. AI and notification-service use separate consumer groups. Notification-service maps domain events to its existing persisted notification/SSE presentation and deduplicates by `(eventId, recipient)`; the AI inbox deduplicates by event ID with recoverable resumption state.
 
 Consumers disable auto-commit and commit only after durable processing or deliberate dead-letter handling. Retryable failures leave or rewind the offset. Unsupported schema versions and malformed envelopes produce explicit errors and follow the dead-letter policy, not a success-shaped skip.
+
+The [AH-05.5 persistence design](AI_HIRING_AGENT_PERSISTENCE_DESIGN.md#2-ah-10-transition-and-embedded-event-outbox)
+defines the planned single-document transition/outbox boundary and dispatch
+recovery. AH-10 must implement it; the current repository primitives do not yet
+persist events.
 
 ---
 
@@ -857,6 +866,18 @@ Re-check availability on proposals, agreement acceptance, and final conversion; 
 AH-05/AH-21 must document the repository-level atomicity and recovery mechanism covering the unique negotiation-to-booking link, occupied ranges, negotiation state, and durable booking-created event. A read-then-write availability check or process-local lock alone is insufficient across service replicas. Coordinate any necessary change to the direct acceptance path so both paths use the same concurrency boundary.
 
 Use a partial unique index for non-null `NegotiationId` so legacy/direct bookings without a negotiation remain valid. Concurrency tests must use Mongo-backed repositories and independent service instances, not only mocks or concurrent calls to one singleton, and cover direct acceptance racing conversion, overlapping multi-hour conversions, retries, and interruption between durable writes.
+
+### 16.3 Persistence and recovery decision
+
+The [AH-05.5 persistence design](AI_HIRING_AGENT_PERSISTENCE_DESIGN.md#3-ah-21-one-transaction-for-agreement-to-booking-conversion)
+selects one MongoDB transaction for the booking, negotiation link/state, all
+occupied-hour claims, and embedded booking-created outbox entry. Direct
+acceptance must share that boundary. It also documents pending-creation
+coordination, retry/unknown-commit handling, and legacy backfill.
+
+This is a future AH-21 implementation requirement, not an existing guarantee.
+The current standalone MongoDB deployment must first migrate to a replica set;
+AH-05.5 changes no deployment or runtime behavior.
 
 ---
 
@@ -996,7 +1017,7 @@ Run browser scenarios with the repository's single-worker Playwright setup again
 
 ### Phase 2 - Manual negotiation
 
-- Add the `Negotiation` aggregate and immutable offer history.
+- Store each `Negotiation` as one MongoDB document with embedded, immutable offer history capped at six total revisions. Guard mutations by the expected offer version and status.
 - Add REST/UI support for TaskMaster accept, decline, and counteroffer.
 - Add MCP negotiation tools.
 - Add Kafka negotiation events.
