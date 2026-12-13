@@ -11,7 +11,8 @@ sealed record ServiceUrls(string Ai, string Auth, string Product, string Calenda
 
 sealed class Marketplace(ServiceUrls urls) : IDisposable
 {
-    private readonly HttpClient _http = new() { Timeout = Timeout.InfiniteTimeSpan };
+    private readonly HttpClient _http = new(new HttpClientHandler { AllowAutoRedirect = false, UseProxy = false })
+        { Timeout = Timeout.InfiniteTimeSpan };
     private readonly Dictionary<string, bool> _productExists = new(StringComparer.Ordinal);
 
     public ServiceUrls Urls => urls;

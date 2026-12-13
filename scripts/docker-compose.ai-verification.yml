@@ -1,0 +1,25 @@
+services:
+  ai-assistant-service:
+    image: taskmaster-ai-verify-assistant
+    ports: !override ["127.0.0.1::8080"]
+  product-service:
+    image: taskmaster-ai-verify-product
+    ports: !override ["127.0.0.1::8080"]
+  authentication-service:
+    image: taskmaster-ai-verify-auth
+    ports: !override ["127.0.0.1::8081"]
+  calendar-service:
+    image: taskmaster-ai-verify-calendar
+    ports: !override ["127.0.0.1::8080"]
+  mongo:
+    ports: !override []
+  redis:
+    ports: !override []
+  consul:
+    ports: !override []
+  kafka:
+    ports: !override []
+  ollama:
+    ports: !override []
+    environment:
+      OLLAMA_NO_CLOUD: "1"
