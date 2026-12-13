@@ -18,7 +18,7 @@ powershell -ExecutionPolicy Bypass -File scripts\verify-ai-assistant.ps1
 ```
 
 - Default model: OpenRouter (`docker-compose.openrouter.yml` overlay), capped at `-MaxSpendUsd 0.5` per run.
-- `-Model Ollama` uses the local `qwen3:8b` stack (slow; latency bounds are scaled ×10).
+- `-Model Ollama` uses the local `qwen3.5:9b` stack (slow; latency bounds are scaled ×10).
 - `-CategoryMode legacy|catalog-llm|hybrid` overrides `JEV_CATEGORY_MODE`; the stack stays in that mode afterwards.
 - While iterating, narrow the run with `-Scenario <id>,<id> -Repeats 1`; the **final** run must be the full default run.
 - `-SkipBuild` only when you are certain no service source changed since the last run.
