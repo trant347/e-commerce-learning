@@ -51,18 +51,16 @@ export default class App extends React.Component<{}, IAppContext> {
     }
 
     render() {
+        const { username } = this.state;
         return (
-            <UserContext.Provider value={{ username: this.state.username, setUsername: this.setUsername.bind(this) }}>
+            <UserContext.Provider value={{ username, setUsername: this.setUsername.bind(this) }}>
                 <ApplicationBadgeProvider>
                     <BrowserRouter>
                         <div className="App">
                             <PageHeader />
                             <React.Suspense fallback={<LoadingComponent />}>
                                 <Routes>
-                                    <Route
-                                        path="/"
-                                        element={<><AsyncHome />{this.state.username && <ChatOverlay />}</>}
-                                    />
+                                    <Route path="/" element={<AsyncHome />} />
                                     <Route path="/product/:id" element={<AsyncProduct />} />
                                     <Route path="/register" element={<AsyncRegistration />} />
                                     <Route path="/signin" element={<AsyncSignin />} />
@@ -81,6 +79,7 @@ export default class App extends React.Component<{}, IAppContext> {
                                     <Route path="/booking/:id/details" element={<AsyncBookingDetails />} />
                                 </Routes>
                             </React.Suspense>
+                            {username && Auth.isUserAuthenticated() && <ChatOverlay key={username} />}
                         </div>
                     </BrowserRouter>
                 </ApplicationBadgeProvider>
