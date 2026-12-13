@@ -462,7 +462,7 @@ public sealed class AiAssistantService : IAiAssistantService
             SearchResult.NeedsClarification { Reason: SearchClarificationReason.Filters }
                 => "Could you clarify the required search filters before I search?",
             SearchResult.NotApplicable
-                => "Which single marketplace service would you like to find?",
+                => CategoryDecisionService.ServiceClarification,
             SearchResult.NeedsClarification clarification => clarification.Message,
             SearchResult.NoMatch =>
                 "I couldn't match that request to an offered service. Could you describe the service you need?",
