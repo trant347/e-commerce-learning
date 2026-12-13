@@ -103,7 +103,7 @@ public sealed class SearchOrchestrator(
         }
     }
 
-    private static bool SearchFailed(string result)
+    internal static bool SearchFailed(string result)
     {
         if (string.IsNullOrWhiteSpace(result)) return true;
         try

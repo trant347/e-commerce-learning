@@ -533,6 +533,7 @@ public class AiAssistantServiceTests
         Assert.Equal(activity.TraceId.ToHexString(), root.GetProperty("traceId").GetString());
         Assert.Equal("success", root.GetProperty("outcome").GetString());
         Assert.Equal("legacy", root.GetProperty("searchFlow").GetString());
+        Assert.Equal("results", root.GetProperty("searchOutcome").GetString());
         Assert.Equal(2, root.GetProperty("rounds").GetInt32());
         Assert.False(root.GetProperty("roundLimitReached").GetBoolean());
         Assert.Equal(1, root.GetProperty("mentionCount").GetInt32());
@@ -544,6 +545,32 @@ public class AiAssistantServiceTests
         Assert.Equal(["category", "location"],
             call.GetProperty("argumentKeys").EnumerateArray().Select(value => value.GetString()));
         Assert.Equal(expectedCategory, call.GetProperty("category").GetString());
+    }
+
+    [Theory]
+    [InlineData("[]", "results")]
+    [InlineData("\"[]\"", "results")]
+    [InlineData("""{"error":"temporary_failure"}""", "unavailable")]
+    [InlineData("not json", "unavailable")]
+    [InlineData(null, "unavailable")]
+    public async Task LegacySearchSummary_DistinguishesUsableResultsFromFailures(
+        string? result, string expectedOutcome)
+    {
+        var logger = new RecordingLogger<AiAssistantService>();
+        var tool = result is null
+            ? new RecordingTool("search_task_masters", "", _ => throw new InvalidOperationException())
+            : new RecordingTool("search_task_masters", result);
+        var client = new RecordingClient((round, _) => Task.FromResult(round == 1
+            ? Calls(Call("call", tool.Name))
+            : Answer("Answer")));
+        var (service, _) = Service(client, [tool], logger);
+
+        await service.ChatAsync(new ChatRequest { Message = "Search" }, Context, CancellationToken.None);
+
+        var entry = Assert.Single(logger.Entries, entry =>
+            entry.Message.StartsWith(ChatRequestSummary.EventName + " ", StringComparison.Ordinal));
+        using var summary = JsonDocument.Parse(entry.Message[(ChatRequestSummary.EventName.Length + 1)..]);
+        Assert.Equal(expectedOutcome, summary.RootElement.GetProperty("searchOutcome").GetString());
     }
 
     [Fact]
@@ -561,6 +588,7 @@ public class AiAssistantServiceTests
         using var summary = JsonDocument.Parse(entry.Message[(ChatRequestSummary.EventName.Length + 1)..]);
         Assert.Equal("failure", summary.RootElement.GetProperty("outcome").GetString());
         Assert.Equal("ProtocolError", summary.RootElement.GetProperty("errorType").GetString());
+        Assert.False(summary.RootElement.TryGetProperty("searchOutcome", out _));
         Assert.Empty(summary.RootElement.GetProperty("tools").EnumerateArray());
     }
 

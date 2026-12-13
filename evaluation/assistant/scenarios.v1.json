@@ -28,6 +28,16 @@
       "hourlyRateUsd": 45,
       "age": 40,
       "jobCategories": ["carpentry"]
+    },
+    {
+      "key": "plumber",
+      "type": "taskMaster",
+      "name": "Verifier Plumber",
+      "location": "Chicago, IL",
+      "description": "Live verification fixture: residential plumbing, leak repair and fixture installation.",
+      "hourlyRateUsd": 55,
+      "age": 38,
+      "jobCategories": ["plumbing"]
     }
   ],
   "scenarios": [
