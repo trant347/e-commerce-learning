@@ -322,6 +322,12 @@ or JEV-09's warm end-to-end latency/baseline measurement. Deterministic JEV-09
 coverage separately verifies metadata refreshes affecting subsequent decisions,
 no-search ambiguity handling, preserved hard filters and grounded responses.
 
+The live verifier seeds Chicago carpenter and plumber profiles through the
+marketplace application APIs. In `ai.chat.summary`, legacy search records
+`results` for a usable tool response, even an empty list, and `unavailable`
+for a tool failure or unusable response. The outcome alone does not establish
+that a search found a provider; the verifier checks mentions separately.
+
 The October 10, 2026 JEV-09 comparison passed quality and safety gates but
 failed the latency gate: Jev p95 was 2.424 seconds versus legacy 1.689 seconds
 (1.435x; maximum 1.2x). Keep Jev disabled until a reviewed optimization and
