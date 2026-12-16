@@ -113,16 +113,18 @@ sealed record StackInfo(
     string ChatProvider,
     string ChatModel,
     string SemanticProvider,
-    bool OnDemandSearch);
+    [property: JsonRequired] bool OnDemandSearch,
+    string SettingsSha256,
+    [property: JsonRequired] bool CustomJevEndpoint);
 
-sealed record CheckResult(string Name, bool Passed, string Detail);
+sealed record CheckResult(string Name, [property: JsonRequired] bool Passed, string Detail);
 
 sealed record ChatAttempt(
     int Attempt,
     string TraceId,
     int Status,
     long LatencyMs,
-    bool Passed,
+    [property: JsonRequired] bool Passed,
     List<string> Failures,
     string? AnswerExcerpt,
     List<string>? Sources,
@@ -135,9 +137,9 @@ sealed record ScenarioResult(
     string? Regression,
     string Status,
     int Repeats,
-    int Passes,
+    [property: JsonRequired] int Passes,
     double PassRate,
-    double PassThreshold,
+    [property: JsonRequired] double PassThreshold,
     string? SkipReason,
     List<ChatAttempt> Attempts);
 
@@ -151,19 +153,34 @@ sealed record SpendReport(
     double? SpentUsd,
     string? Note);
 
+sealed record ComparisonInputs(
+    int ScenarioVersion,
+    string ScenarioSha256,
+    string? AllowlistSha256,
+    string[] ScenarioIds,
+    string[] ModeSkippedScenarioIds,
+    string[]? ScenarioFilter,
+    int? RepeatsOverride,
+    double LatencyScale,
+    int ReadyTimeoutSeconds,
+    [property: JsonRequired] bool BuildChecked);
+
 sealed record VerificationReport(
+    int ReportVersion,
     string RunId,
     string Result,
-    int ExitCode,
+    [property: JsonRequired] int ExitCode,
     string? BlockedReason,
     DateTimeOffset StartedAt,
     DateTimeOffset FinishedAt,
     string? GitCommit,
-    bool GitDirty,
+    [property: JsonRequired] bool GitDirty,
     StackInfo? Stack,
+    ComparisonInputs? ComparisonInputs,
     SpendReport Spend,
     List<CheckResult> Tier1,
     List<ScenarioResult> Scenarios,
     List<LogFinding> LogErrors,
+    string[] LogReadFailures,
     int AllowedLogErrorCount,
     Dictionary<string, string> LogFiles);

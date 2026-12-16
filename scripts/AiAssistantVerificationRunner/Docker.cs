@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -65,21 +66,40 @@ static class Docker
         string Get(string key, string fallback) =>
             env.TryGetValue(key, out var value) && !string.IsNullOrWhiteSpace(value) ? value : fallback;
 
+        var mode = Get("CategoryResolution__Mode", "legacy");
+        var semanticProvider = Get("CategoryResolution__SemanticProvider", "ChatModel");
+        var hostedJev = mode != "legacy" && semanticProvider.Equals("Jev", StringComparison.OrdinalIgnoreCase);
+        // Only allowlisted behavior settings enter the fingerprint; never include endpoints or credentials.
+        string[] settings = ["AiChat__HistoryMessageLimit", "AiModels__Tasks__chat__MaxOutputTokens",
+            "AiModels__Tasks__chat__RequestTimeoutSeconds", "AiModels__Tasks__chat__TimeoutSeconds"];
+        if (hostedJev)
+            settings = [.. settings, "CategoryResolution__Jev__Model", "CategoryResolution__Jev__TimeoutSeconds",
+                "CategoryResolution__Jev__Policy__Version", "CategoryResolution__Jev__Policy__EvaluatedModel",
+                "CategoryResolution__Jev__Policy__EvaluatedCatalogVersion", "CategoryResolution__Jev__Policy__MinimumConfidence",
+                "CategoryResolution__Jev__Policy__MinimumProbability", "CategoryResolution__Jev__Policy__MinimumMargin",
+                "CategoryResolution__Jev__Policy__DistributionTolerance"];
+        var settingsHash = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
+            settings.ToDictionary(key => key, key => Get(key, ""), StringComparer.Ordinal))));
+
         return new StackInfo(
-            Get("CategoryResolution__Mode", "legacy"),
+            mode,
             Get("AiModels__Tasks__chat__Provider", "unknown"),
             Get("AiModels__Tasks__chat__Model", "unknown"),
-            Get("CategoryResolution__SemanticProvider", "ChatModel"),
-            bool.TryParse(Get("AiChat__OnDemandSearchEnabled", "false"), out var onDemand) && onDemand);
+            semanticProvider,
+            bool.TryParse(Get("AiChat__OnDemandSearchEnabled", "false"), out var onDemand) && onDemand,
+            settingsHash,
+            hostedJev && Get("CategoryResolution__Jev__Endpoint", "").Length > 0);
     }
 
-    public static async Task<string> LogsSinceAsync(string container, DateTimeOffset since, bool timestamps)
+    public static async Task<string> LogsSinceAsync(string container, DateTimeOffset since, bool timestamps) =>
+        (await ReadLogsAsync(container, since, timestamps)).Output;
+
+    public static Task<(int ExitCode, string Output)> ReadLogsAsync(string container, DateTimeOffset since, bool timestamps)
     {
         var arguments = new List<string> { "logs" };
         if (timestamps) arguments.Add("--timestamps");
         arguments.AddRange(["--since", since.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", CultureInfo.InvariantCulture), container]);
-        var (_, output) = await RunAsync(arguments, TimeSpan.FromMinutes(2));
-        return output;
+        return RunAsync(arguments, TimeSpan.FromMinutes(2));
     }
 }
 

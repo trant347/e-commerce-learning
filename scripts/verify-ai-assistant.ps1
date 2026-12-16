@@ -29,11 +29,13 @@ param(
     [string[]]$Scenario = @(),
     [switch]$SkipBuild,
     [int]$LockTimeoutMinutes = 30,
-    [int]$ReadyTimeoutSeconds = 300
+    [int]$ReadyTimeoutSeconds = 300,
+    [string]$SourceRoot = ""
 )
 
 $ErrorActionPreference = "Stop"
-$root = Split-Path -Parent $PSScriptRoot
+$toolRoot = Split-Path -Parent $PSScriptRoot
+$root = $toolRoot
 $project = "taskmaster-ai-verify-$([Guid]::NewGuid().ToString('N'))"
 $services = [ordered]@{
     "ai-assistant-service"   = @{ Image = "taskmaster-ai-verify-assistant"; Dir = "ai-assistant-service"; Sources = @("ai-assistant-service"); Args = @(".") }
@@ -72,9 +74,12 @@ function Read-EnvFile([string]$Path) {
 
 function Get-SourceHash([string[]]$Directories) {
     $hashes = foreach ($directory in $Directories) {
-        (Invoke-Native "git" @("-C", $root, "rev-parse", "HEAD:$directory") -Quiet).Output | Select-Object -First 1
+        $tree = Invoke-Native "git" @("-C", $root, "rev-parse", "HEAD:$directory") -Quiet
+        if ($tree.Code -ne 0) { throw "Could not read the Git tree for $directory." }
+        $tree.Output[0]
     }
     $status = Invoke-Native "git" (@("-C", $root, "status", "--porcelain", "--") + $Directories) -Quiet
+    if ($status.Code -ne 0) { throw "Could not read service source status." }
     return @{ Hash = ($hashes -join "+"); Dirty = (@($status.Output | Where-Object { $_ }).Count -gt 0) }
 }
 
@@ -143,6 +148,20 @@ $startedProject = $false
 $script:buildFailed = $false
 $exitCode = 2
 try {
+    if ($SourceRoot) {
+        $root = (Resolve-Path -LiteralPath $SourceRoot).ProviderPath
+        $topLevel = Invoke-Native "git" @("-C", $root, "rev-parse", "--show-toplevel") -Quiet
+        if ($topLevel.Code -ne 0 -or (Resolve-Path -LiteralPath ($topLevel.Output[0])).ProviderPath -ne $root) {
+            throw "-SourceRoot must be the root of a Git checkout."
+        }
+    }
+    $commitResult = Invoke-Native "git" @("-C", $root, "rev-parse", "HEAD") -Quiet
+    $statusResult = Invoke-Native "git" @("-C", $root, "status", "--porcelain") -Quiet
+    if ($commitResult.Code -ne 0 -or $statusResult.Code -ne 0) { throw "Could not read the source checkout Git state." }
+    $commit = $commitResult.Output[0]
+    $dirty = @($statusResult.Output | Where-Object { $_ }).Count -gt 0
+    if ($SourceRoot -and $dirty) { throw "-SourceRoot requires a clean checkout." }
+
     # ── Machine-wide lock: serialize shared image builds and GPU use ─────────
     # The OS releases an exclusively opened file when the owning process dies, so a
     # crashed run can never leave a stale lock behind.
@@ -197,7 +216,7 @@ try {
 
     $compose = @("compose", "-p", $project, "--project-directory", $root, "--env-file", $sample, "-f", (Join-Path $root "docker-compose.yml"))
     if ($Model -eq "OpenRouter") { $compose += @("-f", (Join-Path $root "docker-compose.openrouter.yml")) }
-    $compose += @("-f", (Join-Path $PSScriptRoot "docker-compose.ai-verification.yml"))
+    $compose += @("-f", (Join-Path $root "scripts\docker-compose.ai-verification.yml"))
 
     # ── Build + start ────────────────────────────────────────────────────────────
     if ($SkipBuild) { Write-Step "skipping image builds" } else { Build-Images }
@@ -226,9 +245,14 @@ try {
 
     # ── Run ──────────────────────────────────────────────────────────────────────
     $runId = (Get-Date).ToString("yyyyMMdd-HHmmss")
-    $output = Join-Path $root ".verification\ai-assistant\$runId"
-    $commit = ((Invoke-Native "git" @("-C", $root, "rev-parse", "HEAD") -Quiet).Output | Select-Object -First 1)
-    $dirty = @((Invoke-Native "git" @("-C", $root, "status", "--porcelain") -Quiet).Output | Where-Object { $_ }).Count -gt 0
+    $output = Join-Path $toolRoot ".verification\ai-assistant\$runId"
+    $currentCommit = Invoke-Native "git" @("-C", $root, "rev-parse", "HEAD") -Quiet
+    $currentStatus = Invoke-Native "git" @("-C", $root, "status", "--porcelain") -Quiet
+    if ($currentCommit.Code -ne 0 -or $currentStatus.Code -ne 0 -or $commit -ne $currentCommit.Output[0]) {
+        throw "Source checkout Git state changed or could not be read during setup."
+    }
+    $dirty = $dirty -or @($currentStatus.Output | Where-Object { $_ }).Count -gt 0
+    if ($SourceRoot -and $dirty) { throw "-SourceRoot became dirty during setup." }
     $runnerArgs = @(
         "--output", $output,
         "--run-id", $runId,
@@ -242,7 +266,8 @@ try {
         "--latency-scale", $(if ($Model -eq "Ollama") { "10" } else { "1" }),
         "--ready-timeout-seconds", "$ReadyTimeoutSeconds",
         "--git-commit", $commit,
-        "--git-dirty", $(if ($dirty) { "true" } else { "false" })
+        "--git-dirty", $(if ($dirty) { "true" } else { "false" }),
+        "--build-checked", $(if ($SkipBuild) { "false" } else { "true" })
     )
     if ($Repeats -gt 0) { $runnerArgs += @("--repeats", "$Repeats") }
     if ($Scenario.Count -gt 0) { $runnerArgs += @("--scenario", ($Scenario -join ",")) }
@@ -250,7 +275,7 @@ try {
     Write-Step "running scenarios (run $runId)"
     $previous = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
-    & dotnet run --project (Join-Path $root "scripts\AiAssistantVerificationRunner") -- @runnerArgs
+    & dotnet run --project (Join-Path $toolRoot "scripts\AiAssistantVerificationRunner") -- @runnerArgs
     $exitCode = $LASTEXITCODE
     $ErrorActionPreference = $previous
     if (-not (Test-Path (Join-Path $output "report.json"))) {

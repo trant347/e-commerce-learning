@@ -10,7 +10,7 @@ and `.github/skills/verify-ai-assistant/SKILL.md`).
 ## How a run works
 
 1. Takes a machine-wide lock, rebuilds changed images (`taskmaster.source` label = git tree hash), and starts
-   the stack with `docker compose` (OpenRouter overlay by default).
+   an isolated stack with `docker compose` (local Ollama by default).
 2. **Tier 1 smoke:** readiness of ai-assistant, auth, product and calendar; anonymous chat is rejected (401);
    a fresh account is registered; an authenticated chat succeeds; its `ai.chat.summary` log line is found by
    trace ID; MCP discovery registered every `tier1.expectedTools` entry.
@@ -66,3 +66,66 @@ Every entry needs a reason and human approval.
 
 `.verification/ai-assistant/<run id>/` (gitignored): `summary.md`, `report.json` (attempts, trace IDs, summaries,
 answer excerpts), and `logs/<service>.log`.
+
+## Reuse a pinned `main` baseline
+
+Start with one configuration: local Ollama (`qwen3.5:9b`), legacy categories, `ChatModel`
+as the semantic provider, and eager search. In PowerShell, pin the current remote `main`
+once and run the comparison-aware verifier against a separate clean checkout:
+
+```powershell
+git fetch origin
+$pin = git rev-parse origin/main
+$source = Join-Path (Get-Location) '.verification\ai-assistant\pinned-main'
+git worktree add --detach $source $pin
+$env:JEV_CATEGORY_SEMANTIC_PROVIDER = 'ChatModel'
+$env:AI_ON_DEMAND_SEARCH_ENABLED = 'false'
+$env:AI_CHAT_HISTORY_MESSAGE_LIMIT = '5'
+powershell -ExecutionPolicy Bypass -File scripts\verify-ai-assistant.ps1 -SourceRoot $source -Model Ollama -CategoryMode legacy
+```
+
+`-SourceRoot` uses the pinned checkout's services, Compose files and scenarios but
+runs the current checkout's verifier and writes the report there. Do not edit the
+pinned checkout during a run. Keep the **passing, unfiltered** `report.json` from the
+printed run directory and its full SHA as the baseline. You can remove the temporary
+checkout with `git worktree remove $source`; subsequent comparisons just read reports
+and do not need a `main` checkout, network, or Docker. Keep reports out of Git.
+
+Run the candidate from its checkout with the same environment and flags, omitting
+`-SourceRoot`. Do not use `-SkipBuild` or `-Scenario` for either report. A candidate
+can be dirty, but the baseline must be clean and match the explicitly supplied
+pin. The comparator checks the SHA recorded in the report; use the trusted `main`
+SHA from capture, not a SHA copied out of an untrusted report.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\verify-ai-assistant.ps1 -Model Ollama -CategoryMode legacy
+dotnet run --project scripts\AiAssistantVerificationRunner -- compare $baselineReport $candidateReport $pin
+```
+
+Set `$baselineReport` and `$candidateReport` to the two saved `report.json` paths and
+`$pin` to the saved SHA. The offline command writes one JSON object. Its exit codes
+are separate from the standalone verifier's (unchanged) exit codes:
+
+| Exit | Result | Meaning |
+|---|---|---|
+| 0 | `pass` | Compatible comparison, with no candidate failures or missing coverage. Mode-specific skips are listed. |
+| 1 | `regression` | A previously passing check now fails, or there are new unexpected log lines or occurrences. |
+| 1 | `fail` | Candidate still fails standalone verification but no new regression was identified. Existing failures are not passes. |
+| 2 | `blocked` | An input report records a verifier block, even if some checks failed before it. If setup failed before writing a report, use the verifier's blocked result; there is no report to compare. |
+| 2 | `incomparable` | Incompatible settings, an old or unusable report, or coverage insufficient for a pass. An observed smoke regression can still return 1 and list the coverage it prevented. |
+
+Add `--allow-baseline-failures` after `$pin` only to deliberately track an accepted
+existing failure with complete baseline coverage. Scenario outcomes use the recorded
+pass threshold, not individual failed attempts; recovered checks are marked `fixed`.
+Unexpected logs are matched by service and exact recorded line/context, with counts.
+Dynamic log text can therefore appear as a new finding; inspect the original reports.
+
+Compatibility checks include the report version, SHA-256 fingerprints of the loaded
+scenario manifest and allowlist text, selected chat model/provider, category mode and
+semantic provider, routing, allowlisted chat/Jev settings, and run parameters. No
+endpoint URLs or credentials are fingerprinted; custom active Jev endpoints are
+incomparable. Model names are not immutable provider revisions, and matching reports do
+not eliminate model nondeterminism, hardware differences, or external provider drift.
+
+Run the synthetic CLI checks without Docker:
+`powershell -ExecutionPolicy Bypass -File scripts\test-ai-assistant-baseline.ps1`.
