@@ -1,0 +1,19 @@
+FROM node:24-alpine AS ui
+WORKDIR /app/ui
+COPY ui/package.json ui/package-lock.json ui/.npmrc ./
+RUN npm ci --no-audit --no-fund
+COPY ui/ ./
+RUN npm exec -- webpack
+
+FROM node:24-alpine
+WORKDIR /usr/app
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev --no-audit --no-fund
+COPY app.js tracing.js ./
+COPY bin/ bin/
+COPY routes/ routes/
+COPY consul/ consul/
+COPY --from=ui /app/public/ public/
+ENV NODE_ENV=production
+EXPOSE 3000
+CMD ["node", "--require", "./tracing.js", "./bin/www"]

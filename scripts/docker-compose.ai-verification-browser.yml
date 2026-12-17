@@ -1,0 +1,4 @@
+services:
+  frontend:
+    image: taskmaster-ai-verify-frontend
+    ports: !override ["127.0.0.1::3000"]

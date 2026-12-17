@@ -122,10 +122,40 @@ Dynamic log text can therefore appear as a new finding; inspect the original rep
 
 Compatibility checks include the report version, SHA-256 fingerprints of the loaded
 scenario manifest and allowlist text, selected chat model/provider, category mode and
-semantic provider, routing, allowlisted chat/Jev settings, and run parameters. No
+semantic provider, routing, allowlisted chat/Jev settings, CPU-only mode, and run parameters. No
 endpoint URLs or credentials are fingerprinted; custom active Jev endpoints are
 incomparable. Model names are not immutable provider revisions, and matching reports do
 not eliminate model nondeterminism, hardware differences, or external provider drift.
 
 Run the synthetic CLI checks without Docker:
 `powershell -ExecutionPolicy Bypass -File scripts\test-ai-assistant-baseline.ps1`.
+
+## Nightly and manual live verification
+
+[`Live assistant verification`](../../.github/workflows/assistant-live-verification.yml)
+runs nightly at 07:23 UTC and on `workflow_dispatch`, not on pulls or pushes. It runs
+the full API verifier and the [headless browser smoke](../../e2e/README.md#opt-in-live-assistant-smoke)
+on one disposable stack. The browser check still runs after an API assertion
+failure if the stack was not blocked, and cannot turn a failed API run into a pass.
+OpenRouter is not used by this workflow; the existing standalone paid mode and
+its spend cap are unchanged.
+
+The workflow targets the standard public `ubuntu-24.04` runner
+([4 vCPU, 16 GB RAM](https://docs.github.com/en/actions/reference/runners/github-hosted-runners#standard-github-hosted-runners-for-public-repositories))
+and removes the GPU reservation for CPU-only Ollama. The preflight requires
+18 GiB of **actual free Docker disk space** for cold images and the model download;
+GitHub advertises only 14 GB of SSD capacity, so runners with insufficient free
+space fail explicitly at preflight. The isolated Ollama init container must pull
+`qwen3.5:9b` successfully before starting the assistant. Cold pulls and CPU
+inference are slower than a local GPU run; the combined verification step has a
+58-minute limit and the job a 70-minute limit. The wrapper removes its project
+and volumes on success or failure; the GitHub-hosted VM is disposable if the job
+is forcibly canceled.
+
+CI uploads only the seven-day `assistant-live-safe` JSON artifact when available:
+run phase, exit codes, smoke counts, scenario IDs/outcomes/attempt counts,
+unexpected-log count, browser stage and chat HTTP status. It does not upload raw
+API reports, logs, responses, Playwright artifacts, or authentication state.
+On a local `-BrowserSmoke` run the wrapper also writes `safe-report.json` beside
+the usual API report once a run directory exists; `-SafeReportPath` can retain
+sanitized diagnostics for failures before that point.

@@ -88,15 +88,12 @@ export async function deleteUserAsAdmin(adminToken: string, username: string): P
   }
 }
 
-export function writeStorageState(filePath: string, token: string, username: string): void {
-  const dir = path.dirname(filePath);
-  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-
-  const state = {
+export function createUserStorageState(origin: string, token: string, username: string) {
+  return {
     cookies: [],
     origins: [
       {
-        origin: FRONTEND_URL,
+        origin,
         localStorage: [
           { name: 'token', value: token },
           { name: USER_NAME_KEY, value: username },
@@ -104,7 +101,12 @@ export function writeStorageState(filePath: string, token: string, username: str
       },
     ],
   };
-  fs.writeFileSync(filePath, JSON.stringify(state, null, 2));
+}
+
+export function writeStorageState(filePath: string, token: string, username: string): void {
+  const dir = path.dirname(filePath);
+  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(filePath, JSON.stringify(createUserStorageState(FRONTEND_URL, token, username), null, 2));
 }
 
 export function readTestUser(filePath: string): TestUser {

@@ -90,6 +90,9 @@ try {
     } {
         param($output) $output.reasons -contains "eager/on-demand routing differs"
     }
+    Assert-Comparison "Different Ollama CPU-only mode" 2 "incomparable" {
+        param($baseline, $candidate) $candidate.comparisonInputs.ollamaCpu = $true
+    }
     Assert-Comparison "Different scenario manifest with the same version and IDs" 2 "incomparable" {
         param($baseline, $candidate) $candidate.comparisonInputs.scenarioSha256 = "c" * 64
     }

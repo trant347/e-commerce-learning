@@ -163,7 +163,8 @@ sealed record ComparisonInputs(
     int? RepeatsOverride,
     double LatencyScale,
     int ReadyTimeoutSeconds,
-    [property: JsonRequired] bool BuildChecked);
+    [property: JsonRequired] bool BuildChecked,
+    bool OllamaCpu);
 
 sealed record VerificationReport(
     int ReportVersion,

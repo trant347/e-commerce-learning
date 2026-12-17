@@ -77,7 +77,8 @@ try
         repeatsOverride,
         latencyScale,
         readyTimeoutSeconds,
-        options.GetValueOrDefault("build-checked") == "true");
+        options.GetValueOrDefault("build-checked") == "true",
+        options.GetValueOrDefault("ollama-cpu") == "true");
     Console.WriteLine($"[stack] mode={stack.CategoryMode} chat={stack.ChatProvider}/{stack.ChatModel} semantic={stack.SemanticProvider} onDemand={stack.OnDemandSearch}");
 
     var needsOpenRouter = stack.ChatProvider.Equals("OpenRouter", StringComparison.OrdinalIgnoreCase)

@@ -162,6 +162,7 @@ static class BaselineComparison
             !before.ScenarioIds.SequenceEqual(after.ScenarioIds) || !before.ModeSkippedScenarioIds.SequenceEqual(after.ModeSkippedScenarioIds))
             reasons.Add("scenario manifest or mode coverage differs");
         if (before.AllowlistSha256 != after.AllowlistSha256) reasons.Add("log allowlist differs");
+        if (before.OllamaCpu != after.OllamaCpu) reasons.Add("Ollama CPU-only mode differs");
         if (before.RepeatsOverride != after.RepeatsOverride || before.LatencyScale != after.LatencyScale ||
             before.ReadyTimeoutSeconds != after.ReadyTimeoutSeconds)
             reasons.Add("repeats, latency scale or readiness timeout differs");
