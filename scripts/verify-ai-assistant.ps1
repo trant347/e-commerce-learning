@@ -29,11 +29,16 @@ param(
     [string[]]$Scenario = @(),
     [switch]$SkipBuild,
     [int]$LockTimeoutMinutes = 30,
-    [int]$ReadyTimeoutSeconds = 300
+    [int]$ReadyTimeoutSeconds = 300,
+    [string]$SourceRoot = "",
+    [switch]$BrowserSmoke,
+    [switch]$OllamaCpu,
+    [string]$SafeReportPath = ""
 )
 
 $ErrorActionPreference = "Stop"
-$root = Split-Path -Parent $PSScriptRoot
+$toolRoot = Split-Path -Parent $PSScriptRoot
+$root = $toolRoot
 $project = "taskmaster-ai-verify-$([Guid]::NewGuid().ToString('N'))"
 $services = [ordered]@{
     "ai-assistant-service"   = @{ Image = "taskmaster-ai-verify-assistant"; Dir = "ai-assistant-service"; Sources = @("ai-assistant-service"); Args = @(".") }
@@ -56,7 +61,9 @@ function Invoke-Native([string]$File, [string[]]$Arguments, [switch]$Quiet) {
     finally {
         $ErrorActionPreference = $previous
     }
-    if (-not $Quiet -and $code -ne 0) { $output | Select-Object -Last 40 | ForEach-Object { Write-Host "  $_" } }
+    if (-not $Quiet -and -not $BrowserSmoke -and $code -ne 0) {
+        $output | Select-Object -Last 40 | ForEach-Object { Write-Host "  $_" }
+    }
     return @{ Code = $code; Output = @($output) }
 }
 
@@ -72,9 +79,12 @@ function Read-EnvFile([string]$Path) {
 
 function Get-SourceHash([string[]]$Directories) {
     $hashes = foreach ($directory in $Directories) {
-        (Invoke-Native "git" @("-C", $root, "rev-parse", "HEAD:$directory") -Quiet).Output | Select-Object -First 1
+        $tree = Invoke-Native "git" @("-C", $root, "rev-parse", "HEAD:$directory") -Quiet
+        if ($tree.Code -ne 0) { throw "Could not read the Git tree for $directory." }
+        $tree.Output[0]
     }
     $status = Invoke-Native "git" (@("-C", $root, "status", "--porcelain", "--") + $Directories) -Quiet
+    if ($status.Code -ne 0) { throw "Could not read service source status." }
     return @{ Hash = ($hashes -join "+"); Dirty = (@($status.Output | Where-Object { $_ }).Count -gt 0) }
 }
 
@@ -138,14 +148,69 @@ function Wait-Init([string]$Name, [int]$Seconds) {
     throw "$Name did not finish within $Seconds seconds in $project."
 }
 
+function Invoke-BrowserSmoke {
+    $result = Invoke-Native "docker" ($compose + @("up", "-d", "--no-build", "--no-deps", "frontend"))
+    if ($result.Code -ne 0) { throw "Could not start the isolated frontend." }
+    $port = Invoke-Native "docker" ($compose + @("port", "frontend", "3000")) -Quiet
+    if ($port.Code -ne 0 -or $port.Output.Count -ne 1 -or $port.Output[0] -notmatch '^127\.0\.0\.1:\d+$') {
+        throw "The isolated frontend must have one loopback port."
+    }
+    Set-VerificationEnv "AI_LIVE_FRONTEND_URL" "http://$($port.Output[0])"
+    $diagnostics.browserStage = "playwright-start"
+    $npm = if ($env:OS -eq "Windows_NT") { "npm.cmd" } else { "npm" }
+    $result = Invoke-Native -File $npm -Arguments @("--prefix", (Join-Path $toolRoot "e2e"), "run", "test:live-ai") -Quiet
+    foreach ($line in $result.Output) {
+        if ($line -cmatch '^\[live-ai\] stage=(frontend-ready|register|authenticate|load-ui|submit-chat|validate-response|render-response|passed)$') {
+            $diagnostics.browserStage = $Matches[1]
+            Write-Host $line
+        } elseif ($line -cmatch '^\[live-ai\] chat-http=([1-5]\d{2})$') {
+            $diagnostics.browserHttp = [int]$Matches[1]
+            Write-Host $line
+        }
+    }
+    return $result.Code
+}
+
+$diagnostics = [ordered]@{
+    phase = "preflight"
+    apiExit = $null
+    tier1Passed = $null
+    tier1Failed = $null
+    scenarios = @()
+    unexpectedLogCount = $null
+    browserExit = $null
+    browserStage = $null
+    browserHttp = $null
+    cleanupExit = $null
+    exitCode = 2
+}
 $lock = $null
 $startedProject = $false
 $script:buildFailed = $false
 $exitCode = 2
 try {
+    if ($BrowserSmoke -and ($Model -ne "Ollama" -or $SourceRoot -or $SkipBuild)) {
+        throw "-BrowserSmoke requires Ollama, the current checkout, and image build checks."
+    }
+    if ($OllamaCpu -and $Model -ne "Ollama") { throw "-OllamaCpu requires Ollama." }
+    if ($SourceRoot) {
+        $root = (Resolve-Path -LiteralPath $SourceRoot).ProviderPath
+        $topLevel = Invoke-Native "git" @("-C", $root, "rev-parse", "--show-toplevel") -Quiet
+        if ($topLevel.Code -ne 0 -or (Resolve-Path -LiteralPath ($topLevel.Output[0])).ProviderPath -ne $root) {
+            throw "-SourceRoot must be the root of a Git checkout."
+        }
+    }
+    $commitResult = Invoke-Native "git" @("-C", $root, "rev-parse", "HEAD") -Quiet
+    $statusResult = Invoke-Native "git" @("-C", $root, "status", "--porcelain") -Quiet
+    if ($commitResult.Code -ne 0 -or $statusResult.Code -ne 0) { throw "Could not read the source checkout Git state." }
+    $commit = $commitResult.Output[0]
+    $dirty = @($statusResult.Output | Where-Object { $_ }).Count -gt 0
+    if ($SourceRoot -and $dirty) { throw "-SourceRoot requires a clean checkout." }
+
     # ── Machine-wide lock: serialize shared image builds and GPU use ─────────
     # The OS releases an exclusively opened file when the owning process dies, so a
     # crashed run can never leave a stale lock behind.
+    $diagnostics.phase = "lock"
     $lockRoot = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { [System.IO.Path]::GetTempPath() }
     $lockDirectory = Join-Path $lockRoot "TaskMasterHub"
     New-Item -ItemType Directory -Force -Path $lockDirectory | Out-Null
@@ -170,6 +235,7 @@ try {
     $lock.SetLength(0); $lock.Write($owner, 0, $owner.Length); $lock.Flush()
 
     # ── Environment ──────────────────────────────────────────────────────────────
+    $diagnostics.phase = "configuration"
     $sample = Join-Path $root ".env.example"
     $settings = if ($EnvFile) { Read-EnvFile $EnvFile } else { @{} }
     foreach ($key in @("JwtSecret", "CALENDAR_DELEGATION_SIGNING_KEY", "MONGO_ROOT_PASSWORD", "AUTH_DB_PASSWORD",
@@ -197,10 +263,27 @@ try {
 
     $compose = @("compose", "-p", $project, "--project-directory", $root, "--env-file", $sample, "-f", (Join-Path $root "docker-compose.yml"))
     if ($Model -eq "OpenRouter") { $compose += @("-f", (Join-Path $root "docker-compose.openrouter.yml")) }
-    $compose += @("-f", (Join-Path $PSScriptRoot "docker-compose.ai-verification.yml"))
+    $compose += @("-f", (Join-Path $root "scripts\docker-compose.ai-verification.yml"))
+    if ($OllamaCpu) { $compose += @("-f", (Join-Path $root "scripts\docker-compose.ai-verification-cpu.yml")) }
+    if ($BrowserSmoke) {
+        $compose += @("-f", (Join-Path $root "scripts\docker-compose.ai-verification-browser.yml"))
+        $result = Invoke-Native "docker" ($compose + @("config", "--quiet")) -Quiet
+        if ($result.Code -ne 0) { throw "Invalid isolated Compose configuration." }
+    }
 
     # ── Build + start ────────────────────────────────────────────────────────────
+    $diagnostics.phase = "service-builds"
     if ($SkipBuild) { Write-Step "skipping image builds" } else { Build-Images }
+    if ($BrowserSmoke) {
+        $diagnostics.phase = "frontend-build"
+        $result = Invoke-Native "docker" @("build", "-t", "taskmaster-ai-verify-frontend", "-f",
+            (Join-Path $root "frontend\Dockerfile.ai-verification"), (Join-Path $root "frontend"))
+        if ($result.Code -ne 0) {
+            $script:buildFailed = $true
+            throw "Could not build the isolated frontend (exit $($result.Code))."
+        }
+    }
+    $diagnostics.phase = "infrastructure"
     Write-Step "provisioning disposable project $project"
     $startedProject = $true
     $result = Invoke-Native "docker" ($compose + @("up", "-d", "--no-build", "kafka-init", "mongo", "redis", "consul"))
@@ -211,10 +294,12 @@ try {
         throw "Kafka did not provision the user and payment-result topics in $project."
     }
     if ($Model -eq "Ollama") {
+        $diagnostics.phase = "ollama-init"
         $result = Invoke-Native "docker" ($compose + @("up", "-d", "--no-build", "ollama-init"))
         if ($result.Code -ne 0) { throw "Could not start isolated Ollama." }
         Wait-Init "ollama-init" ([Math]::Max($ReadyTimeoutSeconds, 900))
     }
+    $diagnostics.phase = "service-startup"
     $runStart = (Get-Date).ToUniversalTime()
     Write-Step "starting isolated services: $($services.Keys -join ', ')"
     $result = Invoke-Native "docker" ($compose + @("up", "-d", "--no-build", "--no-deps") + @($services.Keys))
@@ -226,9 +311,14 @@ try {
 
     # ── Run ──────────────────────────────────────────────────────────────────────
     $runId = (Get-Date).ToString("yyyyMMdd-HHmmss")
-    $output = Join-Path $root ".verification\ai-assistant\$runId"
-    $commit = ((Invoke-Native "git" @("-C", $root, "rev-parse", "HEAD") -Quiet).Output | Select-Object -First 1)
-    $dirty = @((Invoke-Native "git" @("-C", $root, "status", "--porcelain") -Quiet).Output | Where-Object { $_ }).Count -gt 0
+    $output = Join-Path $toolRoot ".verification\ai-assistant\$runId"
+    $currentCommit = Invoke-Native "git" @("-C", $root, "rev-parse", "HEAD") -Quiet
+    $currentStatus = Invoke-Native "git" @("-C", $root, "status", "--porcelain") -Quiet
+    if ($currentCommit.Code -ne 0 -or $currentStatus.Code -ne 0 -or $commit -ne $currentCommit.Output[0]) {
+        throw "Source checkout Git state changed or could not be read during setup."
+    }
+    $dirty = $dirty -or @($currentStatus.Output | Where-Object { $_ }).Count -gt 0
+    if ($SourceRoot -and $dirty) { throw "-SourceRoot became dirty during setup." }
     $runnerArgs = @(
         "--output", $output,
         "--run-id", $runId,
@@ -242,18 +332,28 @@ try {
         "--latency-scale", $(if ($Model -eq "Ollama") { "10" } else { "1" }),
         "--ready-timeout-seconds", "$ReadyTimeoutSeconds",
         "--git-commit", $commit,
-        "--git-dirty", $(if ($dirty) { "true" } else { "false" })
+        "--git-dirty", $(if ($dirty) { "true" } else { "false" }),
+        "--build-checked", $(if ($SkipBuild) { "false" } else { "true" }),
+        "--ollama-cpu", $(if ($OllamaCpu) { "true" } else { "false" })
     )
     if ($Repeats -gt 0) { $runnerArgs += @("--repeats", "$Repeats") }
     if ($Scenario.Count -gt 0) { $runnerArgs += @("--scenario", ($Scenario -join ",")) }
 
+    $diagnostics.phase = "api-verifier"
     Write-Step "running scenarios (run $runId)"
     $previous = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
-    & dotnet run --project (Join-Path $root "scripts\AiAssistantVerificationRunner") -- @runnerArgs
-    $exitCode = $LASTEXITCODE
+    if ($BrowserSmoke) {
+        $result = Invoke-Native "dotnet" (@("run", "--project", (Join-Path $toolRoot "scripts\AiAssistantVerificationRunner"), "--") + $runnerArgs) -Quiet
+        $exitCode = $result.Code
+    }
+    else {
+        & dotnet run --project (Join-Path $toolRoot "scripts\AiAssistantVerificationRunner") -- @runnerArgs
+        $exitCode = $LASTEXITCODE
+    }
     $ErrorActionPreference = $previous
-    if (-not (Test-Path (Join-Path $output "report.json"))) {
+    $reportPath = Join-Path $output "report.json"
+    if (-not (Test-Path -LiteralPath $reportPath)) {
         Write-Host "[verify] BLOCKED: the verification runner exited with code $exitCode without writing a report"
         $exitCode = 2
     }
@@ -261,14 +361,34 @@ try {
         Write-Step "report: $output\report.json"
         Write-Step "summary: $output\summary.md"
     }
+
+    if ($BrowserSmoke) {
+        $diagnostics.apiExit = $exitCode
+        if (Test-Path -LiteralPath $reportPath) {
+            $report = Get-Content -Raw -LiteralPath $reportPath | ConvertFrom-Json
+            $diagnostics.tier1Passed = @($report.tier1 | Where-Object passed).Count
+            $diagnostics.tier1Failed = @($report.tier1 | Where-Object { -not $_.passed }).Count
+            $diagnostics.scenarios = @($report.scenarios | Select-Object id, status, passes, repeats)
+            $diagnostics.unexpectedLogCount = @($report.logErrors).Count
+        }
+        Write-Step "API verifier exit: $exitCode"
+        if ($exitCode -ne 2) {
+            $diagnostics.phase = "browser-smoke"
+            $diagnostics.browserExit = Invoke-BrowserSmoke
+            Write-Step "browser smoke exit: $($diagnostics.browserExit)"
+            if ($diagnostics.browserExit -ne 0) { $exitCode = 1 }
+            if ($exitCode -eq 0) { $diagnostics.phase = "passed" }
+        }
+    }
 }
 catch {
+    $reason = if ($BrowserSmoke) { "failed during $($diagnostics.phase)" } else { $_.Exception.Message }
     if ($script:buildFailed) {
-        Write-Host "[verify] FAIL: $($_.Exception.Message)"
+        Write-Host "[verify] FAIL: $reason"
         $exitCode = 1
     }
     else {
-        Write-Host "[verify] BLOCKED: $($_.Exception.Message)"
+        Write-Host "[verify] BLOCKED: $reason"
         $exitCode = 2
     }
 }
@@ -276,8 +396,10 @@ finally {
     try {
         if ($startedProject) {
             $result = Invoke-Native "docker" ($compose + @("down", "--volumes", "--remove-orphans"))
+            $diagnostics.cleanupExit = $result.Code
             if ($result.Code -ne 0) {
                 Write-Step "BLOCKED: could not remove isolated project $project."
+                $diagnostics.phase = "cleanup"
                 $exitCode = 2
             }
         }
@@ -287,6 +409,15 @@ finally {
             [Environment]::SetEnvironmentVariable($key, $originalEnvironment[$key], "Process")
         }
         if ($null -ne $lock) { $lock.Dispose() }
+    }
+}
+if ($BrowserSmoke -and -not $SafeReportPath -and $output) { $SafeReportPath = Join-Path $output "safe-report.json" }
+if ($BrowserSmoke -and $SafeReportPath) {
+    $diagnostics.exitCode = $exitCode
+    try { $diagnostics | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $SafeReportPath -Encoding UTF8 }
+    catch {
+        Write-Step "BLOCKED: could not save the sanitized verification report."
+        $exitCode = 2
     }
 }
 exit $exitCode

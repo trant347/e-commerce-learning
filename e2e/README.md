@@ -22,6 +22,29 @@ The flow exercises: frontend BFF, `authorization-service`, `product-service`, Ka
 ### Real environment, no service mocks
 We run against the actual `docker-compose.yml` stack. Mocks would defeat the purpose of an integration scenario that depends on JWT auth, Kafka eventing, and the notification consumer. The only thing Playwright UI specs stub is the `ai-assistant-service` HTTP response (the LLM is non-deterministic): prefer `page.route('**/ai-assistant/**', ...)` to return fixed responses. The assistant itself — real model, MCP tools, product/calendar data and logs — is verified live by [`scripts/verify-ai-assistant.ps1`](../scripts/verify-ai-assistant.ps1) with the scenarios in [`evaluation/assistant/`](../evaluation/assistant/README.md), not by these specs.
 
+## Opt-in live assistant smoke
+
+The separate `@live-ai` spec is not part of `npm test` and does not use the normal
+Playwright global setup or saved authentication files. From the repository root:
+
+```powershell
+npm --prefix e2e ci
+npm --prefix e2e run install:browsers
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\verify-ai-assistant.ps1 -Model Ollama -CategoryMode legacy -BrowserSmoke
+```
+
+The verifier builds the frontend, provisions a disposable Compose stack, runs the
+API verifier, and starts one headless Chromium test against the same project's
+loopback frontend. Add `-OllamaCpu` for hosts without an NVIDIA runtime (use `pwsh`
+on Linux). Do not point the spec at a shared stack. In `e2e`, `npm test -- --list`
+lists the default suite and `npm run test:live-ai -- --list` lists only the live smoke.
+
+The smoke registers and authenticates a fresh synthetic user, sends one fixed
+prompt through the UI and BFF, checks for HTTP 200 and a non-empty answer, and
+verifies that the UI displays the returned answer. It asserts no particular
+wording, tool use, category or recommendation; those checks belong in the API
+scenarios. No browser trace, screenshot, video, or storage-state file is saved.
+
 ### Wait for services before testing
 [global-setup.ts](global-setup.ts) polls the frontend, auth, product, and notification services until each responds (`< 500`). Tests do not start until the stack is healthy.
 

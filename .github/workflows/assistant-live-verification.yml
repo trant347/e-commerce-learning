@@ -1,0 +1,75 @@
+name: Live assistant verification
+
+on:
+  schedule:
+    - cron: "23 7 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: assistant-live-verification
+  cancel-in-progress: false
+
+jobs:
+  live-assistant:
+    # This CPU-only workload targets the standard public Linux runner (4 vCPU, 16 GB).
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
+    env:
+      AI_CHAT_HISTORY_MESSAGE_LIMIT: "5"
+      AI_ON_DEMAND_SEARCH_ENABLED: "false"
+      JEV_CATEGORY_SEMANTIC_PROVIDER: ChatModel
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: e2e/package-lock.json
+
+      - name: Install headless Chromium
+        working-directory: e2e
+        run: |
+          npm ci
+          npm run install:browsers
+
+      - name: Check CPU, RAM, Docker disk and Compose
+        run: |
+          docker compose version
+          free -h
+          docker_root="$(docker info --format '{{.DockerRootDir}}')"
+          sudo df -h "$docker_root"
+          if (( $(nproc) < 4 || $(awk '/MemTotal/ {print $2}' /proc/meminfo) < 14000000 )); then
+            echo "::error::CPU-only Ollama verification requires a public Linux runner with 4 vCPU and approximately 16 GB RAM."
+            exit 1
+          fi
+          if (( $(sudo df --output=avail "$docker_root" | tail -1) < 18 * 1024 * 1024 )); then
+            echo "::error::The Docker filesystem needs at least 18 GiB free for the Ollama model and cold image builds."
+            exit 1
+          fi
+
+      - name: Run API verifier and real browser smoke
+        shell: pwsh
+        timeout-minutes: 58
+        run: |
+          ./scripts/verify-ai-assistant.ps1 -Model Ollama -CategoryMode legacy -OllamaCpu -BrowserSmoke `
+            -SafeReportPath (Join-Path $env:RUNNER_TEMP "assistant-live-safe.json")
+
+      - name: Retain sanitized diagnostics
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: assistant-live-safe
+          path: ${{ runner.temp }}/assistant-live-safe.json
+          if-no-files-found: ignore
+          retention-days: 7

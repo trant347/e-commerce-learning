@@ -8,6 +8,9 @@ using AiAssistantVerification;
 const int Pass = 0, Fail = 1, Blocked = 2;
 string[] knownModes = ["legacy", "catalog-llm", "hybrid"];
 
+if (args is ["compare", ..])
+    return BaselineComparison.Run(args[1..]);
+
 Dictionary<string, string> options;
 Dictionary<string, string> containers;
 ServiceUrls urls;
@@ -33,7 +36,8 @@ var scenarioPath = Path.GetFullPath(options.GetValueOrDefault("scenarios") ?? Pa
 var allowlistPath = Path.GetFullPath(options.GetValueOrDefault("allowlist") ?? Path.Combine(Path.GetDirectoryName(scenarioPath)!, "log-allowlist.json"));
 var maxSpendUsd = double.Parse(options.GetValueOrDefault("max-spend-usd") ?? "0.50", CultureInfo.InvariantCulture);
 var latencyScale = double.Parse(options.GetValueOrDefault("latency-scale") ?? "1", CultureInfo.InvariantCulture);
-var readyTimeout = TimeSpan.FromSeconds(int.Parse(options.GetValueOrDefault("ready-timeout-seconds") ?? "300", CultureInfo.InvariantCulture));
+var readyTimeoutSeconds = int.Parse(options.GetValueOrDefault("ready-timeout-seconds") ?? "300", CultureInfo.InvariantCulture);
+var readyTimeout = TimeSpan.FromSeconds(readyTimeoutSeconds);
 var repeatsOverride = options.TryGetValue("repeats", out var repeatsText) ? int.Parse(repeatsText, CultureInfo.InvariantCulture) : (int?)null;
 var scenarioFilter = options.GetValueOrDefault("scenario")?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToHashSet(StringComparer.Ordinal);
 var runStart = options.TryGetValue("run-start", out var runStartText)
@@ -47,6 +51,8 @@ var scenarioResults = new List<ScenarioResult>();
 var extraAllowedPatterns = new List<string>();
 string? blockedReason = null;
 StackInfo? stack = null;
+ComparisonInputs? comparisonInputs = null;
+string? allowlistText = null;
 string? spendNote = null;
 
 using var marketplace = new Marketplace(urls);
@@ -56,8 +62,23 @@ string? adminToken = null;
 
 try
 {
-    var file = LoadScenarioFile(scenarioPath);
+    allowlistText = File.Exists(allowlistPath) ? File.ReadAllText(allowlistPath) : null;
+    var scenarioText = File.ReadAllText(scenarioPath);
+    var file = LoadScenarioFile(scenarioText, scenarioPath);
     stack = await Docker.InspectStackAsync(containers["ai-assistant-service"]);
+    comparisonInputs = new(
+        file.Version,
+        HashText(scenarioText),
+        allowlistText is null ? null : HashText(allowlistText),
+        file.Scenarios.Select(scenario => scenario.Id).ToArray(),
+        file.Scenarios.Where(scenario => scenario.Modes is { Count: > 0 } modes && !modes.Contains(stack.CategoryMode))
+            .Select(scenario => scenario.Id).ToArray(),
+        scenarioFilter?.Order(StringComparer.Ordinal).ToArray(),
+        repeatsOverride,
+        latencyScale,
+        readyTimeoutSeconds,
+        options.GetValueOrDefault("build-checked") == "true",
+        options.GetValueOrDefault("ollama-cpu") == "true");
     Console.WriteLine($"[stack] mode={stack.CategoryMode} chat={stack.ChatProvider}/{stack.ChatModel} semantic={stack.SemanticProvider} onDemand={stack.OnDemandSearch}");
 
     var needsOpenRouter = stack.ChatProvider.Equals("OpenRouter", StringComparison.OrdinalIgnoreCase)
@@ -79,11 +100,11 @@ try
 
     // ── Tier 1: live smoke ────────────────────────────────────────────────
     var readiness = await Task.WhenAll(
-        marketplace.WaitReadyAsync("ai-assistant-service", $"{urls.Ai}/health/ready", status => status == System.Net.HttpStatusCode.OK, readyTimeout),
-        marketplace.WaitReadyAsync("authentication-service", $"{urls.Auth}/users", status => (int)status < 500, readyTimeout),
-        marketplace.WaitReadyAsync("product-service", $"{urls.Product}/products/categories/metadata", status => status == System.Net.HttpStatusCode.OK, readyTimeout),
-        marketplace.WaitReadyAsync("calendar-service", $"{urls.Calendar}/health", status => status == System.Net.HttpStatusCode.OK, readyTimeout));
-    foreach (var (ready, detail) in readiness) Check("readiness", ready, detail);
+        ReadinessAsync("ai-assistant-service", $"{urls.Ai}/health/ready", status => status == System.Net.HttpStatusCode.OK),
+        ReadinessAsync("authentication-service", $"{urls.Auth}/users", status => (int)status < 500),
+        ReadinessAsync("product-service", $"{urls.Product}/products/categories/metadata", status => status == System.Net.HttpStatusCode.OK),
+        ReadinessAsync("calendar-service", $"{urls.Calendar}/health", status => status == System.Net.HttpStatusCode.OK));
+    foreach (var (name, ready, detail) in readiness) Check(name, ready, detail);
 
     if (tier1.All(check => check.Passed))
     {
@@ -145,11 +166,17 @@ catch (Exception exception) when (exception is InvalidDataException or JsonExcep
 // ── Logs and cleanup run even after failures so the agent always has evidence ──
 var logFiles = new Dictionary<string, string>(StringComparer.Ordinal);
 var logErrors = new List<LogFinding>();
+var logReadFailures = new List<string>();
 var allowedCount = 0;
-var allowlist = LoadAllowlist(allowlistPath, extraAllowedPatterns);
+var allowlist = LoadAllowlist(allowlistText, extraAllowedPatterns);
 foreach (var (service, container) in containers)
 {
-    var logs = await Docker.LogsSinceAsync(container, runStart, timestamps: true);
+    var (logExit, logs) = await Docker.ReadLogsAsync(container, runStart, timestamps: true);
+    if (logExit != 0)
+    {
+        logReadFailures.Add(service);
+        Console.WriteLine($"[logs] could not read {service} logs (docker exit {logExit}); comparison coverage is incomplete.");
+    }
     var path = Path.Combine(outputDirectory, "logs", $"{service}.log");
     await File.WriteAllTextAsync(path, logs);
     logFiles[service] = Path.GetRelativePath(outputDirectory, path);
@@ -167,6 +194,7 @@ var failed = tier1.Any(check => !check.Passed)
     || logErrors.Count > 0;
 var exitCode = failed ? Fail : blockedReason is not null ? Blocked : Pass;
 var report = new VerificationReport(
+    BaselineComparison.ReportVersion,
     runId,
     exitCode switch { Pass => "pass", Fail => "fail", _ => "blocked" },
     exitCode,
@@ -174,12 +202,14 @@ var report = new VerificationReport(
     startedAt,
     DateTimeOffset.UtcNow,
     options.GetValueOrDefault("git-commit"),
-    options.GetValueOrDefault("git-dirty") == "true",
+    options.GetValueOrDefault("git-dirty") != "false",
     stack,
+    comparisonInputs,
     spend.Report(spendNote),
     tier1,
     scenarioResults,
     logErrors,
+    logReadFailures.ToArray(),
     allowedCount,
     logFiles);
 
@@ -191,6 +221,13 @@ Console.WriteLine(markdown);
 return exitCode;
 
 // ─────────────────────────────────────────────────────────────────────────────
+
+async Task<(string Name, bool Ready, string Detail)> ReadinessAsync(
+    string service, string url, Func<System.Net.HttpStatusCode, bool> isReady)
+{
+    var (ready, detail) = await marketplace.WaitReadyAsync(service, url, isReady, readyTimeout);
+    return ($"readiness {service}", ready, detail);
+}
 
 void Check(string name, bool passed, string detail)
 {
@@ -350,9 +387,9 @@ async Task<ChatSummary?> FindSummaryAsync(string traceId, DateTimeOffset request
 
 TimeSpan ChatTimeout(int maxLatencyMs) => TimeSpan.FromMilliseconds(maxLatencyMs * latencyScale) + TimeSpan.FromSeconds(60);
 
-ScenarioFile LoadScenarioFile(string path)
+ScenarioFile LoadScenarioFile(string text, string path)
 {
-    var file = JsonSerializer.Deserialize<ScenarioFile>(File.ReadAllText(path), Json.Strict)
+    var file = JsonSerializer.Deserialize<ScenarioFile>(text, Json.Strict)
         ?? throw new InvalidDataException($"{path} is empty.");
     if (file.Version != 1) throw new InvalidDataException($"{path}: unsupported version {file.Version}.");
     var ids = new HashSet<string>(StringComparer.Ordinal);
@@ -374,12 +411,12 @@ ScenarioFile LoadScenarioFile(string path)
     return file;
 }
 
-List<(Regex Pattern, string? Service)> LoadAllowlist(string path, IEnumerable<string> scenarioPatterns)
+List<(Regex Pattern, string? Service)> LoadAllowlist(string? text, IEnumerable<string> scenarioPatterns)
 {
     var entries = new List<(Regex, string?)>();
-    if (File.Exists(path))
+    if (text is not null)
     {
-        var file = JsonSerializer.Deserialize<LogAllowlist>(File.ReadAllText(path), Json.Strict);
+        var file = JsonSerializer.Deserialize<LogAllowlist>(text, Json.Strict);
         entries.AddRange((file?.Patterns ?? []).Select(entry => (new Regex(entry.Pattern), entry.Service)));
     }
     entries.AddRange(scenarioPatterns.Select(pattern => (new Regex(pattern), (string?)null)));
@@ -399,6 +436,8 @@ static ScenarioResult Skipped(Scenario scenario, ScenarioDefaults defaults, stri
         scenario.Repeats ?? defaults.Repeats, 0, 0, scenario.PassThreshold ?? defaults.PassThreshold, reason, []);
 
 static string NewTraceId() => Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
+
+static string HashText(string text) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
 
 static string Excerpt(string answer) => answer.Length <= 600 ? answer : answer[..600] + "…";
 
@@ -480,7 +519,7 @@ static void PrintUsage() => Console.Error.WriteLine(
     "Usage: AiAssistantVerificationRunner --output <dir> --isolated-project <project> --mongo-container <id> " +
     "--containers \"ai-assistant-service=<id>;product-service=<id>;...\" " +
     "[--scenarios <file>] [--allowlist <file>] [--run-id <id>] [--run-start <ISO time>] [--max-spend-usd 0.50] " +
-    "[--repeats <n>] [--scenario <id,id>] [--latency-scale 1] [--ready-timeout-seconds 300] [--git-commit <sha>] [--git-dirty true|false]. " +
+    "[--repeats <n>] [--scenario <id,id>] [--latency-scale 1] [--ready-timeout-seconds 300] [--git-commit <sha>] [--git-dirty true|false] [--build-checked true|false]. " +
     "Normally invoked by scripts/verify-ai-assistant.ps1.");
 
 sealed class BlockedException(string message) : Exception(message);
