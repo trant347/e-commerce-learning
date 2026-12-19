@@ -23,4 +23,38 @@ public sealed class TaskMasterNegotiationController(INegotiationService negotiat
         var visible = await negotiations.GetForTaskMasterAsync(id, User.Identity?.Name, cancellationToken);
         return Ok(NegotiationResponse.From(visible));
     }
+
+    [HttpPost("{id}/accept")]
+    public async Task<ActionResult<NegotiationResponse>> Accept(
+        string id, [FromBody] NegotiationPrecondition request, CancellationToken cancellationToken)
+    {
+        var caller = User.Identity?.Name;
+        await negotiations.GetForTaskMasterAsync(id, caller, cancellationToken);
+        var updated = await negotiations.AcceptAsync(
+            id, caller, request.ExpectedOfferVersion, request.ExpectedStatus, cancellationToken);
+        return Ok(NegotiationResponse.From(updated));
+    }
+
+    [HttpPost("{id}/decline")]
+    public async Task<ActionResult<NegotiationResponse>> Decline(
+        string id, [FromBody] NegotiationPrecondition request, CancellationToken cancellationToken)
+    {
+        var caller = User.Identity?.Name;
+        await negotiations.GetForTaskMasterAsync(id, caller, cancellationToken);
+        var updated = await negotiations.DeclineAsync(
+            id, caller, request.ExpectedOfferVersion, request.ExpectedStatus, cancellationToken);
+        return Ok(NegotiationResponse.From(updated));
+    }
+
+    [HttpPost("{id}/counter")]
+    public async Task<ActionResult<NegotiationResponse>> Counter(
+        string id, [FromBody] ReviseNegotiationRequest request, CancellationToken cancellationToken)
+    {
+        var caller = User.Identity?.Name;
+        await negotiations.GetForTaskMasterAsync(id, caller, cancellationToken);
+        var updated = await negotiations.CounterOfferAsync(id, caller, request.ExpectedOfferVersion,
+            request.ExpectedStatus, new ProposeOfferRequest(request.SlotStartUtc, request.DurationHours,
+                request.RatePerHour, request.Currency, request.ExpiresAtUtc, request.Message), cancellationToken);
+        return Ok(NegotiationResponse.From(updated));
+    }
 }

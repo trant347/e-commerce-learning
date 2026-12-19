@@ -1121,10 +1121,10 @@ even though the version has not advanced:
 }
 ```
 
-### 18.2 TaskMaster negotiation REST contract (AH-08.1, proposed)
+### 18.2 TaskMaster negotiation REST contract (AH-08)
 
 AH-08.2 implements the list and detail routes and their durable visibility
-gate. The action routes and UI below are still planned.
+gate. AH-08.3 implements the action routes; the UI is still planned.
 
 The TaskMaster inbox is separate from the requester routes in §18.1. Use
 `/api/taskmasters/me/negotiations` in calendar-service and
@@ -1302,9 +1302,9 @@ out of the inbox and return `404` on detail and actions.
 }
 ```
 
-AH-08.2 does not implement the action routes, UI, TaskMaster agent/MCP,
-requester approval/send endpoint, booking conversion, or account-deletion
-behavior.
+The TaskMaster UI, TaskMaster agent/MCP, requester approval/send endpoint,
+booking conversion, and account-deletion behavior are not implemented by
+these routes.
 
 ---
 

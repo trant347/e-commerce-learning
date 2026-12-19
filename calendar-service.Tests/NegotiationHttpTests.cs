@@ -372,6 +372,168 @@ public sealed class NegotiationHttpTests : IAsyncLifetime
     }
 
     [Theory]
+    [InlineData("accept")]
+    [InlineData("decline")]
+    [InlineData("counter")]
+    public async Task TaskMasterActions_AuthenticateBeforeParsingBody(string action)
+    {
+        using var response = await PostAsync("{", token: null, $"{InboxRoute}/65a000000000000000000002/{action}");
+
+        await AssertErrorAsync(response, HttpStatusCode.Unauthorized, "Unauthenticated");
+        AssertNoLookupOrWrite();
+    }
+
+    [Theory]
+    [InlineData("accept", """{"expectedOfferVersion":1}""")]
+    [InlineData("decline", """{"expectedStatus":"OFFERED"}""")]
+    [InlineData("counter", """{"expectedOfferVersion":1,"expectedStatus":" "}""")]
+    [InlineData("counter", """{"expectedOfferVersion":"1","expectedStatus":"OFFERED"}""")]
+    public async Task TaskMasterActions_RequireBothWellFormedPreconditions(string action, string body)
+    {
+        if (action == "counter")
+            body = body[..^1] + "," + RevisionTerms;
+        using var response = await PostAsync(body, Token(subject: "bob"),
+            $"{InboxRoute}/65a000000000000000000002/{action}");
+
+        await AssertErrorAsync(response, HttpStatusCode.BadRequest, "ValidationFailed");
+        AssertNoLookupOrWrite();
+    }
+
+    [Theory]
+    [InlineData("accept", "alice", false)]
+    [InlineData("decline", "Bob", false)]
+    [InlineData("counter", "admin", true)]
+    [InlineData("counter", "bob", false)]
+    public async Task TaskMasterActions_HideUnavailableItemsEvenWhenPreconditionsAreStale(
+        string action, string subject, bool admin)
+    {
+        const string unavailableId = "65a000000000000000000002";
+        const string missingId = "65a000000000000000000003";
+        var token = Token(subject: subject, admin: admin);
+        _repository.Setup(repo => repo.GetForTaskMasterAsync(It.IsAny<string>(), subject, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((Negotiation?)null);
+        var body = TaskMasterActionBody(action, version: 9);
+
+        using var unavailable = await PostAsync(body, token, $"{InboxRoute}/{unavailableId}/{action}?taskMasterUsername=bob");
+        using var missing = await PostAsync(body, token, $"{InboxRoute}/{missingId}/{action}");
+
+        await AssertErrorAsync(unavailable, HttpStatusCode.NotFound, "NotFound");
+        Assert.Equal(missing.StatusCode, unavailable.StatusCode);
+        Assert.Equal(await missing.Content.ReadAsStringAsync(), await unavailable.Content.ReadAsStringAsync());
+        _repository.Verify(repo => repo.GetForTaskMasterAsync(unavailableId, subject, It.IsAny<CancellationToken>()), Times.Once);
+        _repository.Verify(repo => repo.GetForTaskMasterAsync(missingId, subject, It.IsAny<CancellationToken>()), Times.Once);
+        AssertNoLookupOrWrite();
+    }
+
+    [Theory]
+    [InlineData("accept", "AGREED")]
+    [InlineData("decline", "DECLINED")]
+    public async Task TaskMasterActions_AcceptAndDeclinePreserveOfferVersionAndHistory(string action, string status)
+    {
+        var offered = OfferedToTaskMaster();
+        ExpectTaskMasterAction(offered);
+        ExpectStatusChange(offered, status);
+        if (action == "accept")
+            ExpectAvailability();
+        var path = $"{InboxRoute}/{offered.Id}";
+        var token = Token(subject: "bob");
+        using var before = await GetAsync(path, token);
+
+        using var response = await PostAsync(TaskMasterActionBody(action), token, $"{path}/{action}");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var beforeJson = await ReadJsonAsync(before);
+        using var after = await ReadJsonAsync(response);
+        AssertStatusOnlyUpdate(beforeJson.RootElement, after.RootElement, status);
+        _repository.Verify(repo => repo.TryUpdateStatusAsync(offered.Id, 1, "OFFERED", status,
+            It.IsAny<CancellationToken>()), Times.Once);
+        _bookings.Verify(b => b.GetOccupiedBookingsAsync("profile-1", Slot, Slot.AddHours(2), It.IsAny<CancellationToken>()),
+            action == "accept" ? Times.Once() : Times.Never());
+        _bookings.VerifyNoOtherCalls();
+        Assert.Empty(_product.Requests);
+    }
+
+    [Fact]
+    public async Task TaskMasterActions_CounterAppendsOneTaskMasterRevision()
+    {
+        var offered = OfferedToTaskMaster();
+        ExpectTaskMasterAction(offered);
+        ExpectAvailability();
+        _repository.Setup(repo => repo.TryAppendOfferAsync(offered.Id, 1, "OFFERED",
+                It.IsAny<OfferRevision>(), "COUNTERED", It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string _, int _, string _, OfferRevision offer, string _, CancellationToken _) =>
+                Updated(offered, "COUNTERED", offer));
+        var path = $"{InboxRoute}/{offered.Id}";
+        var token = Token(subject: "bob");
+        using var before = await GetAsync(path, token);
+
+        using var response = await PostAsync(TaskMasterActionBody("counter"), token, $"{path}/counter");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var beforeJson = await ReadJsonAsync(before);
+        using var after = await ReadJsonAsync(response);
+        var item = after.RootElement;
+        Assert.Equal("COUNTERED", item.GetProperty("status").GetString());
+        Assert.Equal(2, item.GetProperty("currentOfferVersion").GetInt32());
+        var history = item.GetProperty("offers").EnumerateArray().ToArray();
+        Assert.Equal(2, history.Length);
+        Assert.Equal(beforeJson.RootElement.GetProperty("currentOffer").GetRawText(), history[0].GetRawText());
+        Assert.Equal(history[1].GetRawText(), item.GetProperty("currentOffer").GetRawText());
+        Assert.Equal("TASKMASTER", history[1].GetProperty("proposedBy").GetString());
+        Assert.Equal(48.25m, history[1].GetProperty("ratePerHour").GetDecimal());
+        Assert.Equal("2030-07-11T19:00:00Z", item.GetProperty("expiresAtUtc").GetString());
+    }
+
+    [Theory]
+    [InlineData("accept")]
+    [InlineData("decline")]
+    [InlineData("counter")]
+    public async Task TaskMasterActions_RejectExpiredOffersWithoutWriting(string action)
+    {
+        var offered = OfferedToTaskMaster(expiresAt: Now);
+        ExpectTaskMasterAction(offered);
+
+        using var response = await PostAsync(TaskMasterActionBody(action), Token(subject: "bob"),
+            $"{InboxRoute}/{offered.Id}/{action}");
+
+        await AssertErrorAsync(response, HttpStatusCode.Conflict, "OfferExpired");
+        VerifyTaskMasterReadsWithoutWrites(offered.Id);
+    }
+
+    [Theory]
+    [InlineData("counter", 2, "OFFERED")]
+    [InlineData("accept", 1, "CANCELLED")]
+    public async Task TaskMasterActions_PreserveIndependentOfferVersionAndStatusPreconditions(
+        string action, int version, string status)
+    {
+        var offered = OfferedToTaskMaster();
+        ExpectTaskMasterAction(offered);
+
+        using var response = await PostAsync(TaskMasterActionBody(action, version, status), Token(subject: "bob"),
+            $"{InboxRoute}/{offered.Id}/{action}");
+
+        await AssertStaleAsync(response, 1, "OFFERED");
+        VerifyTaskMasterReadsWithoutWrites(offered.Id);
+    }
+
+    [Theory]
+    [InlineData("accept", HttpStatusCode.Forbidden, "UnauthorizedParticipant")]
+    [InlineData("decline", HttpStatusCode.Forbidden, "UnauthorizedParticipant")]
+    [InlineData("counter", HttpStatusCode.Conflict, "InvalidTransition")]
+    public async Task TaskMasterActions_CannotRespondToTheTaskMastersOwnCounter(
+        string action, HttpStatusCode status, string code)
+    {
+        var countered = Countered(firstSentAtUtc: Now.AddDays(-2));
+        ExpectTaskMasterAction(countered);
+
+        using var response = await PostAsync(TaskMasterActionBody(action, 2, "COUNTERED"), Token(subject: "bob"),
+            $"{InboxRoute}/{countered.Id}/{action}");
+
+        await AssertErrorAsync(response, status, code);
+        VerifyTaskMasterReadsWithoutWrites(countered.Id);
+    }
+
+    [Theory]
     [InlineData("bob", false)]
     [InlineData("Alice", false)]
     [InlineData("admin", true)]
@@ -573,6 +735,19 @@ public sealed class NegotiationHttpTests : IAsyncLifetime
     private void ExpectDetail(string id, Negotiation? negotiation) =>
         _repository.Setup(repo => repo.GetByIdAsync(id, It.IsAny<CancellationToken>())).ReturnsAsync(negotiation);
 
+    private void ExpectTaskMasterAction(Negotiation item)
+    {
+        _repository.Setup(repo => repo.GetForTaskMasterAsync(item.Id, "bob", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(item);
+        ExpectDetail(item.Id, item);
+    }
+
+    private void VerifyTaskMasterReadsWithoutWrites(string id)
+    {
+        _repository.Verify(repo => repo.GetForTaskMasterAsync(id, "bob", It.IsAny<CancellationToken>()), Times.Once);
+        VerifyReadsWithoutWrites(id);
+    }
+
     private void ExpectStatusChange(Negotiation item, string status, Action<Negotiation>? onUpdate = null)
     {
         var updated = Updated(item, status);
@@ -614,6 +789,20 @@ public sealed class NegotiationHttpTests : IAsyncLifetime
         };
     }
 
+    private static Negotiation OfferedToTaskMaster(DateTime? expiresAt = null)
+    {
+        var draft = Countered();
+        var first = draft.Offers[0];
+        return new Negotiation
+        {
+            RequesterUsername = draft.RequesterUsername, TaskMasterUsername = draft.TaskMasterUsername,
+            TaskMasterId = draft.TaskMasterId, Status = Negotiation.StatusOffered,
+            CurrentOfferVersion = 1, CurrentOfferId = first.OfferId, Offers = new[] { first },
+            CreatedAt = draft.CreatedAt, UpdatedAt = Now.AddDays(-1),
+            FirstSentAtUtc = Now.AddDays(-1), ExpiresAt = expiresAt ?? first.ExpiresAt
+        };
+    }
+
     private static Negotiation Updated(Negotiation item, string status, OfferRevision? next = null) =>
         new()
         {
@@ -631,6 +820,12 @@ public sealed class NegotiationHttpTests : IAsyncLifetime
 
     private static string RevisionBody(int version) =>
         $$"""{"expectedOfferVersion":{{version}},"expectedStatus":"COUNTERED",""" + RevisionTerms;
+
+    private static string TaskMasterActionBody(string action, int version = 1, string status = "OFFERED")
+    {
+        var preconditions = $$"""{"expectedOfferVersion":{{version}},"expectedStatus":"{{status}}","taskMasterUsername":"alice" """;
+        return action == "counter" ? preconditions + "," + RevisionTerms : preconditions + "}";
+    }
 
     private static void AssertStatusOnlyUpdate(JsonElement before, JsonElement after, string status)
     {

@@ -1,9 +1,14 @@
+using System.Security.Claims;
+using calendar_service.Contracts;
+using calendar_service.Controllers;
 using calendar_service.Model;
 using calendar_service.Services;
 using calendar_service.Services.Clients;
 using calendar_service.Services.Contracts;
 using calendar_service.Services.DAO;
 using calendar_service.Services.Implementation;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
 using MongoDB.Bson;
 using MongoDB.Driver;
 using Moq;
@@ -725,6 +730,84 @@ namespace calendar_service.Tests
         }
 
         [MongoNegotiationFact]
+        public async Task TaskMasterActions_KeepBothStalePreconditionsFromChangingStoredOffers()
+        {
+            var original = InitialNegotiation(firstSentAtUtc: new DateTime(2026, 12, 10, 13, 0, 0, DateTimeKind.Utc));
+            await Repository().CreateAsync(original);
+            var service = ServiceAt(original.CreatedAt.AddHours(1));
+            var controller = TaskMasterController(service, original.TaskMasterUsername);
+            var slot = original.Offers[0].SlotStart.Date.AddHours(13);
+
+            var counter = await controller.Counter(original.Id, new ReviseNegotiationRequest
+            {
+                ExpectedOfferVersion = 1, ExpectedStatus = Negotiation.StatusOffered,
+                SlotStartUtc = slot, DurationHours = 2, RatePerHour = 55m,
+                Currency = "USD", ExpiresAtUtc = slot.AddHours(-2)
+            }, CancellationToken.None);
+            var countered = Assert.IsType<NegotiationResponse>(Assert.IsType<OkObjectResult>(counter.Result).Value);
+            Assert.Equal((Negotiation.StatusCountered, 2), (countered.Status, countered.CurrentOfferVersion));
+            Assert.Equal(OfferRevision.ProposedByTaskMaster, countered.CurrentOffer.ProposedBy);
+            Assert.Equal(original.Offers[0], (await Repository().GetByIdAsync(original.Id))!.Offers[0]);
+
+            var revised = await service.ReviseOfferAsync(original.Id, original.RequesterUsername, 2, Negotiation.StatusCountered,
+                new ProposeOfferRequest(slot, 2, 50m, "USD", slot.AddHours(-2)));
+            var beforeAccept = await RawAsync(original.Id);
+            var staleVersion = await Assert.ThrowsAsync<NegotiationDomainException>(() => controller.Accept(
+                original.Id, Preconditions(1), CancellationToken.None));
+            Assert.Equal((NegotiationError.StaleWrite, 3, Negotiation.StatusOffered),
+                (staleVersion.Error, staleVersion.CurrentVersion, staleVersion.CurrentStatus));
+            Assert.Equal(beforeAccept, await RawAsync(original.Id));
+
+            var accepted = await controller.Accept(original.Id, Preconditions(revised.CurrentOfferVersion), CancellationToken.None);
+            var agreement = Assert.IsType<NegotiationResponse>(Assert.IsType<OkObjectResult>(accepted.Result).Value);
+            Assert.Equal((Negotiation.StatusAgreed, 3), (agreement.Status, agreement.CurrentOfferVersion));
+            var agreed = beforeAccept.DeepClone().AsBsonDocument;
+            agreed["Status"] = Negotiation.StatusAgreed;
+            agreed["UpdatedAt"] = new BsonDateTime(agreement.UpdatedAtUtc);
+            Assert.Equal(agreed, await RawAsync(original.Id));
+
+            var staleStatus = await Assert.ThrowsAsync<NegotiationDomainException>(() => controller.Decline(
+                original.Id, Preconditions(3), CancellationToken.None));
+            Assert.Equal((NegotiationError.StaleWrite, 3, Negotiation.StatusAgreed),
+                (staleStatus.Error, staleStatus.CurrentVersion, staleStatus.CurrentStatus));
+            Assert.Equal(agreed, await RawAsync(original.Id));
+        }
+
+        [MongoNegotiationFact]
+        public async Task TaskMasterActions_RejectHiddenNonOwnedAndExpiredOffersWithoutWriting()
+        {
+            var legacy = InitialNegotiation();
+            var sent = InitialNegotiation(firstSentAtUtc: legacy.CreatedAt.AddMinutes(1));
+            var repository = Repository();
+            await repository.CreateAsync(legacy);
+            await repository.CreateAsync(sent);
+            var legacyBefore = await RawAsync(legacy.Id);
+            var sentBefore = await RawAsync(sent.Id);
+            var service = ServiceAt(sent.ExpiresAt);
+            var owner = TaskMasterController(service, sent.TaskMasterUsername);
+            var requester = TaskMasterController(service, sent.RequesterUsername);
+
+            var hidden = await Assert.ThrowsAsync<NegotiationDomainException>(() => owner.Decline(
+                legacy.Id, Preconditions(2), CancellationToken.None));
+            var nonOwned = await Assert.ThrowsAsync<NegotiationDomainException>(() => requester.Accept(
+                sent.Id, Preconditions(2), CancellationToken.None));
+            var missing = await Assert.ThrowsAsync<NegotiationDomainException>(() => owner.Decline(
+                ObjectId.GenerateNewId().ToString(), Preconditions(2), CancellationToken.None));
+            Assert.All(new[] { hidden, nonOwned, missing }, error =>
+            {
+                Assert.Equal(NegotiationError.NotFound, error.Error);
+                Assert.Null(error.CurrentVersion);
+                Assert.Null(error.CurrentStatus);
+            });
+
+            var expired = await Assert.ThrowsAsync<NegotiationDomainException>(() => owner.Decline(
+                sent.Id, Preconditions(1), CancellationToken.None));
+            Assert.Equal(NegotiationError.OfferExpired, expired.Error);
+            Assert.Equal(legacyBefore, await RawAsync(legacy.Id));
+            Assert.Equal(sentBefore, await RawAsync(sent.Id));
+        }
+
+        [MongoNegotiationFact]
         public async Task AcceptAndCancel_CompetingServiceInstancesAtSameVersionOnlyOneWins()
         {
             var original = InitialNegotiation();
@@ -874,6 +957,21 @@ namespace calendar_service.Tests
             return new NegotiationService(
                 Repository(), Mock.Of<ITaskMasterApiClient>(), bookings.Object, new FixedClock(utcNow));
         }
+
+        private static TaskMasterNegotiationController TaskMasterController(NegotiationService service, string username) =>
+            new(service)
+            {
+                ControllerContext = new ControllerContext
+                {
+                    HttpContext = new DefaultHttpContext
+                    {
+                        User = new ClaimsPrincipal(new ClaimsIdentity(new[] { new Claim(ClaimTypes.Name, username) }, "jwt"))
+                    }
+                }
+            };
+
+        private static NegotiationPrecondition Preconditions(int version) =>
+            new() { ExpectedOfferVersion = version, ExpectedStatus = Negotiation.StatusOffered };
 
         private async Task<Negotiation> CreateAtVersionAsync(int version)
         {
