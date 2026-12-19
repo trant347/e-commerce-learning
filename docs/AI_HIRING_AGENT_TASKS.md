@@ -942,6 +942,47 @@ This track does not defer AH-09's typed arguments or mutation safeguards.
 
 ---
 
+## Follow-up: Account deletion
+
+### [ ] AH-28 - Close open negotiations after participant account deletion
+
+- **Dependencies:** AH-06; coordinate with AH-21 on booking conversion.
+- **Primary service:** `calendar-service`; coordinate deletion confirmation with
+  `authorization-service`.
+
+**Scope**
+
+- Extend the existing [account-deletion cascade](USER_DELETION_SPEC.md). The
+  admin delete path publishes `USER_DELETED` on `user-events`; the cascade
+  already covers TaskMaster profiles, applications, and bookings, but not
+  negotiations. Because the event is published before the account delete,
+  require authoritative confirmation that deletion committed before closing
+  negotiations. Changing self-service account deletion is out of scope.
+- Close negotiations where the deleted account is either the requester or the
+  TaskMaster owner. Include every non-terminal state, including `AGREED` before
+  booking conversion. Leave already-terminal and unrelated records unchanged.
+- Make processing durable and idempotent. Guard closure with the current
+  status and offer version, re-evaluate after a lost write, and coordinate with
+  participant mutations, expiry, and AH-21 conversion so stale work cannot
+  reopen a closed negotiation or convert it to a booking.
+- Decide the terminal status and reason, and document a bounded retention and
+  anonymization policy for offer history before implementing. This task does
+  not authorize purging history or retaining personal information indefinitely.
+
+**Acceptance criteria**
+
+- Confirmed deletion of either participant closes matching open negotiations,
+  including unconverted `AGREED` records. Existing terminal and unrelated
+  records are unchanged.
+- A publish-before-delete event without confirmation, an upstream outage, or a
+  `502` does not close any record. Redelivery or a retry after partial
+  processing completes eligible closures without duplicate effects.
+- Tests cover races with revision, expiry, and booking conversion: stale writes
+  cannot reopen a closed negotiation, and a closure that wins cannot result in
+  a booking. The status/reason and history retention policy are documented.
+
+---
+
 ## Recommended implementation order
 
 ```text
