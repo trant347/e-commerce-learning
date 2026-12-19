@@ -24,7 +24,7 @@ namespace calendar_service.Tests
 
         public NegotiationServiceTests()
         {
-            _taskMasters.Setup(c => c.GetByIdAsync(TaskMasterId, "token", It.IsAny<CancellationToken>()))
+            _taskMasters.Setup(c => c.GetForNegotiationAsync(TaskMasterId, "token", It.IsAny<CancellationToken>()))
                 .ReturnsAsync(new TaskMasterLookup { Id = TaskMasterId, OwnerUsername = Owner });
             _bookings.Setup(b => b.GetOccupiedBookingsAsync(
                     It.IsAny<string>(), It.IsAny<DateTime>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
@@ -111,7 +111,7 @@ namespace calendar_service.Tests
         [InlineData("ALICE", NegotiationError.ValidationFailed)]
         public async Task StartDraft_RequiresAnotherAuthoritativeOwner(string? owner, NegotiationError expected)
         {
-            _taskMasters.Setup(c => c.GetByIdAsync(TaskMasterId, "token", It.IsAny<CancellationToken>()))
+            _taskMasters.Setup(c => c.GetForNegotiationAsync(TaskMasterId, "token", It.IsAny<CancellationToken>()))
                 .ReturnsAsync(owner is null ? null : new TaskMasterLookup { Id = TaskMasterId, OwnerUsername = owner });
 
             await AssertError(expected, () => _service.StartDraftAsync(Requester, "token", Request()));
