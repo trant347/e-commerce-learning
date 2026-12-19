@@ -44,7 +44,7 @@ namespace calendar_service.Services.Contracts
             CancellationToken cancellationToken = default);
 
         /// <summary>
-        /// Requester sends the approved draft (AWAITING_REQUESTER_APPROVAL to OFFERED) with a fresh aggregate expiration.
+        /// Requester sends the approved draft (AWAITING_REQUESTER_APPROVAL to OFFERED), recording first-send time and fresh expiry.
         /// Proof of human approval is not verified here; AH-09 must require an approval-bound scope or claim.
         /// </summary>
         Task<Negotiation> SendOfferAsync(
@@ -76,6 +76,7 @@ namespace calendar_service.Services.Contracts
 
         Task<Negotiation> GetAsync(string id, string? callerUsername, CancellationToken cancellationToken = default);
         Task<List<Negotiation>> ListForRequesterAsync(string? callerUsername, CancellationToken cancellationToken = default);
+        Task<Negotiation> GetForTaskMasterAsync(string id, string? callerUsername, CancellationToken cancellationToken = default);
         Task<List<Negotiation>> ListForTaskMasterAsync(string? callerUsername, CancellationToken cancellationToken = default);
     }
 }

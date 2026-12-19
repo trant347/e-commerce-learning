@@ -421,10 +421,11 @@ negotiation `EXPIRED`. The sole exception is sending an approved draft from
 `AWAITING_REQUESTER_APPROVAL`: draft expiry does not block sending. The returned
 `ResetsExpiration` flag requires the application service to assign a fresh future
 `ExpiresAt` atomically with `OFFERED`, without rewriting immutable offer history.
-The send write matches the expected version and status and updates only status,
-the aggregate `ExpiresAt`, and the timestamp; revision 1 keeps its original
-expiration as history. The new expiration must be a future UTC time no later
-than the current offer's slot start.
+The send write matches the expected version and status and atomically sets
+`OFFERED`, the aggregate `ExpiresAt`, `UpdatedAt`, and `FirstSentAtUtc` if
+the first-send marker is still unset. Revision 1 keeps its original
+expiration as history. The new expiration must be a future UTC time no
+later than the current offer's slot start.
 
 The policy checks both the client's expected revision and expected status.
 Callers must also condition writes on that same client-provided pair so races
@@ -484,6 +485,7 @@ A TaskMaster may have multiple independent negotiation documents.
 | `CurrentOfferId` | string | Current active offer |
 | `BookingId` | string? | Booking created from the agreement |
 | `ExpiresAt` | DateTime | Offer expiration |
+| `FirstSentAtUtc` | DateTime? | Internal evidence of the first send; absent for unsent or unknown history, never changed once set |
 | `CreatedAt` | DateTime | Audit timestamp |
 | `UpdatedAt` | DateTime | Audit timestamp |
 
@@ -1121,6 +1123,9 @@ even though the version has not advanced:
 
 ### 18.2 TaskMaster negotiation REST contract (AH-08.1, proposed)
 
+AH-08.2 implements the list and detail routes and their durable visibility
+gate. The action routes and UI below are still planned.
+
 The TaskMaster inbox is separate from the requester routes in §18.1. Use
 `/api/taskmasters/me/negotiations` in calendar-service and
 `/calendar-service/api/taskmasters/me/negotiations` in the browser, through
@@ -1148,9 +1153,10 @@ lookup, requester identity, or an administrative role.
 Require **both** owner match and durable evidence of the first approved
 send on the server for list, detail, and all actions. The inbox query must
 apply both gates before returning results, not rely on UI filtering.
-The existing `ListForTaskMasterAsync` is owner-only and `GetAsync` allows
-either participant; neither is a sufficient visibility gate as-is. On
-item routes check visibility before returning or acting on the resource,
+`ListForTaskMasterAsync` and `GetForTaskMasterAsync` apply the same owner,
+send-evidence, and visible-status filter. The general `GetAsync` allows either
+participant and is not sufficient for this route family. On item routes
+check visibility before returning or acting on the resource,
 including before exposing stale version or status. Use the same generic
 `404 NotFound` for missing, hidden, and non-owned items, even if the caller
 is their requester. Do not expose terms, history, status, or existence.
@@ -1158,27 +1164,24 @@ AH-07's requester-only reads, mutations, and error semantics are unchanged.
 
 #### Durable send evidence
 
-Today `Negotiation` stores the current state and immutable offer revisions,
-not transition history. `NegotiationService.SendOfferAsync` uses
-`NegotiationRepository.TryUpdateStatusAndExpirationAsync` to atomically
-match ID, expected offer version, and expected status and set `OFFERED`,
-the new aggregate expiry, and `UpdatedAt`. It does not append or change an
-offer revision. A later cancel or expiry overwrites the status and update
-timestamp, so a first-revision `CANCELLED` or `EXPIRED` document does not
-reliably say whether it was sent. Neither timestamps, current status, nor
-offer count is the inbox visibility contract.
+Before AH-08.2, `Negotiation` stored the current state and immutable offer
+revisions, but no record of the send transition. Sending reset the aggregate
+expiry without appending a revision. A later cancel or expiry overwrites
+the status and update timestamp, so an older first-revision `CANCELLED` or
+`EXPIRED` document does not reliably say whether it was sent.
 
-Propose one internal nullable UTC timestamp, `FirstSentAtUtc`, on the
-aggregate. Leave it absent or null on creation. Stamp it only in the same
-successful conditional write as the authorized initial
+The aggregate now stores one internal nullable UTC timestamp, `FirstSentAtUtc`.
+It is absent on draft creation. `NegotiationService.SendOfferAsync` uses
+`NegotiationRepository.TryMarkSentAsync` to stamp it only in the same
+successful conditional write as the initial
 `AWAITING_REQUESTER_APPROVAL` → `OFFERED` transition, along with status,
-expiry, and `UpdatedAt`. A losing write must not stamp it. Never set it on
-request-approval or revise, and never overwrite or clear it on any later
-transition. It records that the offer crossed the send boundary, not that
+expiry, and `UpdatedAt`. The write matches the ID, expected offer version,
+expected status, and an unset send marker. A losing write cannot stamp it.
+Never set it on request-approval or revise, and never overwrite or clear it
+on any later transition. It records that the offer crossed the send boundary, not that
 a notification arrived or that the TaskMaster read it; the stamp is not
 approval proof. Approval-bound authorization for send remains separate
-(§9.2 and AH-09). Do not enable TaskMaster exposure until the atomic send
-write and the visibility gate are both in place.
+(§9.2 and AH-09).
 
 **Legacy policy:** Fail closed when positive send evidence is absent or
 unknown, even for an apparently sent record. Do not synthesize stamps from
@@ -1299,9 +1302,9 @@ out of the inbox and return `404` on detail and actions.
 }
 ```
 
-This subsection defines the contract only. It does not implement the API,
-UI, storage change, TaskMaster agent/MCP, requester approval/send endpoint,
-booking conversion, or account-deletion behavior.
+AH-08.2 does not implement the action routes, UI, TaskMaster agent/MCP,
+requester approval/send endpoint, booking conversion, or account-deletion
+behavior.
 
 ---
 

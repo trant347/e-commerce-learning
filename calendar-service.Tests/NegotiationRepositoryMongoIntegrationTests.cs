@@ -149,16 +149,19 @@ namespace calendar_service.Tests
             var createdAt = new DateTime(2026, 12, 10, 12, 0, 0, DateTimeKind.Utc);
             var first = InitialNegotiation(
                 id: "000000000000000000000001", requesterUsername: "alice",
-                taskMasterUsername: "bob", createdAtUtc: createdAt);
+                taskMasterUsername: "bob", createdAtUtc: createdAt, firstSentAtUtc: createdAt);
             var second = InitialNegotiation(
                 id: "000000000000000000000002", requesterUsername: "alice",
-                taskMasterUsername: "bob", status: Negotiation.StatusExpired, createdAtUtc: createdAt);
+                taskMasterUsername: "bob", status: Negotiation.StatusExpired, createdAtUtc: createdAt,
+                firstSentAtUtc: createdAt);
             var third = InitialNegotiation(
                 requesterUsername: "dave", taskMasterUsername: "bob",
-                status: Negotiation.StatusCountered, createdAtUtc: createdAt.AddHours(1));
+                status: Negotiation.StatusCountered, createdAtUtc: createdAt.AddHours(1),
+                firstSentAtUtc: createdAt.AddHours(1));
             var reversedRoles = InitialNegotiation(
                 requesterUsername: "bob", taskMasterUsername: "alice",
-                status: Negotiation.StatusAgreed, createdAtUtc: createdAt.AddHours(2));
+                status: Negotiation.StatusAgreed, createdAtUtc: createdAt.AddHours(2),
+                firstSentAtUtc: createdAt.AddHours(2));
             var differentCase = InitialNegotiation(requesterUsername: "Alice", taskMasterUsername: "charlie");
             var unrelated = InitialNegotiation(requesterUsername: "other", taskMasterUsername: "other");
             await _database.GetCollection<Negotiation>("Negotiation").InsertManyAsync(
@@ -178,6 +181,56 @@ namespace calendar_service.Tests
             Assert.Empty(await Repository().ListForRequesterAsync("charlie"));
             Assert.Empty(await Repository().ListForRequesterAsync("unknown"));
             Assert.Empty(await Repository().ListForTaskMasterAsync("unknown"));
+        }
+
+        [MongoNegotiationFact]
+        public async Task TaskMasterInbox_RequiresExactOwnerAndSendEvidenceOnListAndDetail()
+        {
+            var sentAt = new DateTime(2026, 12, 10, 13, 0, 0, DateTimeKind.Utc);
+            Negotiation Incoming(string status, DateTime? stamp = null, string owner = "bob") =>
+                InitialNegotiation(requesterUsername: "alice", taskMasterUsername: owner,
+                    status: status, firstSentAtUtc: stamp);
+            var hidden = new[]
+            {
+                Incoming(Negotiation.StatusDraft),
+                Incoming(Negotiation.StatusAwaitingRequesterApproval),
+                Incoming(Negotiation.StatusDraft, sentAt),
+                Incoming(Negotiation.StatusAwaitingRequesterApproval, sentAt),
+                Incoming(Negotiation.StatusCancelled),
+                Incoming(Negotiation.StatusExpired),
+                Incoming(Negotiation.StatusCountered),
+                Incoming(Negotiation.StatusOffered, sentAt, owner: "Bob")
+            };
+            var legacyWithNull = Incoming(Negotiation.StatusOffered).ToBsonDocument();
+            legacyWithNull["FirstSentAtUtc"] = BsonNull.Value;
+            var visible = new[]
+            {
+                Incoming(Negotiation.StatusOffered, sentAt),
+                Incoming(Negotiation.StatusExpired, sentAt),
+                Incoming(Negotiation.StatusCancelled, sentAt)
+            };
+            await _database.GetCollection<BsonDocument>("Negotiation").InsertManyAsync(
+                hidden.Concat(visible).Select(offer => offer.ToBsonDocument()).Append(legacyWithNull));
+
+            var repository = Repository();
+            var inbox = await repository.ListForTaskMasterAsync("bob");
+            Assert.Equal(visible.Select(offer => offer.Id).OrderDescending(StringComparer.Ordinal),
+                inbox.Select(offer => offer.Id));
+            foreach (var item in visible)
+            {
+                var detail = Assert.IsType<Negotiation>(await repository.GetForTaskMasterAsync(item.Id, "bob"));
+                Assert.Equal(item.Status, detail.Status);
+                Assert.Equal(sentAt, detail.FirstSentAtUtc);
+                Assert.Equal(DateTimeKind.Utc, detail.FirstSentAtUtc!.Value.Kind);
+                Assert.Null(await repository.GetForTaskMasterAsync(item.Id, "alice"));
+                Assert.Null(await repository.GetForTaskMasterAsync(item.Id, "Bob"));
+            }
+            foreach (var item in hidden)
+                Assert.Null(await repository.GetForTaskMasterAsync(item.Id, "bob"));
+            Assert.Null(await repository.GetForTaskMasterAsync(legacyWithNull["_id"].AsObjectId.ToString(), "bob"));
+            Assert.Null(await repository.GetForTaskMasterAsync(ObjectId.GenerateNewId().ToString(), "bob"));
+            Assert.Empty(await repository.ListForTaskMasterAsync("alice"));
+            Assert.Equal(hidden.Length + visible.Length + 1, (await repository.ListForRequesterAsync("alice")).Count);
         }
 
         [MongoNegotiationFact]
@@ -616,7 +669,7 @@ namespace calendar_service.Tests
         }
 
         [MongoNegotiationFact]
-        public async Task TryUpdateStatusAndExpiration_ChangesOnlyStatusExpirationAndTimestamp()
+        public async Task InitialSend_AtomicallyRecordsFirstSendWithoutChangingHistory()
         {
             var current = InitialNegotiation(status: Negotiation.StatusAwaitingRequesterApproval);
             await Repository().CreateAsync(current);
@@ -624,26 +677,51 @@ namespace calendar_service.Tests
             var fresh = current.ExpiresAt.AddHours(5);
             var repository = Repository();
 
-            Assert.Null(await repository.TryUpdateStatusAndExpirationAsync(
-                current.Id, 1, Negotiation.StatusDraft, Negotiation.StatusOffered, fresh));
-            Assert.Null(await repository.TryUpdateStatusAndExpirationAsync(
-                current.Id, 2, current.Status, Negotiation.StatusOffered, fresh));
-            await Assert.ThrowsAsync<ArgumentException>(() => repository.TryUpdateStatusAndExpirationAsync(
-                current.Id, 1, current.Status, Negotiation.StatusOffered, DateTime.SpecifyKind(fresh, DateTimeKind.Unspecified)));
+            Assert.Null(await repository.TryMarkSentAsync(current.Id, 1, Negotiation.StatusDraft, fresh));
+            Assert.Null(await repository.TryMarkSentAsync(current.Id, 2, current.Status, fresh));
+            await Assert.ThrowsAsync<ArgumentException>(() => repository.TryMarkSentAsync(
+                current.Id, 1, current.Status, DateTime.SpecifyKind(fresh, DateTimeKind.Unspecified)));
             Assert.Equal(before, await RawAsync(current.Id));
 
-            var updated = await repository.TryUpdateStatusAndExpirationAsync(
-                current.Id, 1, current.Status, Negotiation.StatusOffered, fresh);
+            var updated = await repository.TryMarkSentAsync(current.Id, 1, current.Status, fresh);
 
             Assert.NotNull(updated);
             var expected = before.DeepClone().AsBsonDocument;
             expected["Status"] = Negotiation.StatusOffered;
             expected["ExpiresAt"] = new BsonDateTime(fresh);
             expected["UpdatedAt"] = new BsonDateTime(updated.UpdatedAt);
+            expected["FirstSentAtUtc"] = expected["UpdatedAt"];
             Assert.Equal(expected, await RawAsync(current.Id));
             Assert.Equal(current.Offers[0], Assert.Single(updated.Offers));
-            Assert.Null(await Repository().TryUpdateStatusAndExpirationAsync(
-                current.Id, 1, current.Status, Negotiation.StatusOffered, fresh));
+            Assert.Null(await Repository().TryMarkSentAsync(current.Id, 1, current.Status, fresh));
+            Assert.Equal(expected, await RawAsync(current.Id));
+        }
+
+        [MongoNegotiationFact]
+        public async Task InitialSend_PreservesEvidenceAfterCounterReviseAndCancel()
+        {
+            var initial = InitialNegotiation(status: Negotiation.StatusDraft);
+            var repository = Repository();
+            await repository.CreateAsync(initial);
+            var service = ServiceAt(initial.CreatedAt.AddHours(1));
+            var approved = await service.RequestApprovalAsync(initial.Id, initial.RequesterUsername, 1, initial.Status);
+            Assert.Null(approved.FirstSentAtUtc);
+            Assert.Empty(await repository.ListForTaskMasterAsync(initial.TaskMasterUsername));
+
+            var slot = initial.Offers[0].SlotStart;
+            var sent = await service.SendOfferAsync(initial.Id, initial.RequesterUsername, 1, approved.Status, slot.AddHours(-1));
+            Assert.NotNull(sent.FirstSentAtUtc);
+            var counter = await service.CounterOfferAsync(initial.Id, initial.TaskMasterUsername, 1, sent.Status,
+                new ProposeOfferRequest(slot.Date.AddHours(13), 2, 55m, "USD", slot.AddHours(-2)));
+            var revised = await service.ReviseOfferAsync(initial.Id, initial.RequesterUsername, 2, counter.Status,
+                new ProposeOfferRequest(slot.Date.AddHours(13), 2, 50m, "USD", slot.AddHours(-2)));
+            await service.CancelAsync(initial.Id, initial.RequesterUsername, 3, revised.Status);
+
+            var closed = Assert.Single(await repository.ListForTaskMasterAsync(initial.TaskMasterUsername));
+            Assert.Equal(Negotiation.StatusCancelled, closed.Status);
+            Assert.Equal(sent.FirstSentAtUtc, closed.FirstSentAtUtc);
+            Assert.Equal(new[] { 1, 2, 3 }, closed.Offers.Select(offer => offer.Version));
+            Assert.Equal(initial.Offers[0], closed.Offers[0]);
         }
 
         [MongoNegotiationFact]
@@ -776,6 +854,8 @@ namespace calendar_service.Tests
             Assert.Equal(
                 winner.Status == Negotiation.StatusOffered ? fresh : draftExpiry,
                 winner.ExpiresAt);
+            Assert.Equal(winner.Status == Negotiation.StatusOffered ? winner.UpdatedAt : (DateTime?)null,
+                winner.FirstSentAtUtc);
             var afterRace = await RawAsync(original.Id);
             Assert.Equal(winner.ToBsonDocument(), afterRace);
 
@@ -842,7 +922,8 @@ namespace calendar_service.Tests
         private static Negotiation InitialNegotiation(
             string? bookingId = null, string? id = null, decimal rate = 12345678901234567890.12345678m,
             string requesterUsername = "requester", string taskMasterUsername = "taskmaster",
-            string status = Negotiation.StatusOffered, DateTime? expiresAt = null, DateTime? createdAtUtc = null)
+            string status = Negotiation.StatusOffered, DateTime? expiresAt = null, DateTime? createdAtUtc = null,
+            DateTime? firstSentAtUtc = null)
         {
             var createdAt = createdAtUtc ?? new DateTime(2026, 12, 10, 12, 30, 45, 123, DateTimeKind.Utc);
             var offer = new OfferRevision
@@ -872,7 +953,8 @@ namespace calendar_service.Tests
                 Offers = new[] { offer },
                 CreatedAt = createdAt,
                 UpdatedAt = createdAt.AddMinutes(1),
-                ExpiresAt = offer.ExpiresAt
+                ExpiresAt = offer.ExpiresAt,
+                FirstSentAtUtc = firstSentAtUtc
             };
         }
     }

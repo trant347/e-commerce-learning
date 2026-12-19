@@ -473,8 +473,8 @@ namespace calendar_service.Tests
             var negotiation = Open(Negotiation.StatusAwaitingRequesterApproval, 1, expiresAt: Now.AddHours(-1));
             var fresh = Slot.AddHours(-2);
             var updated = new Negotiation();
-            _repository.Setup(r => r.TryUpdateStatusAndExpirationAsync(
-                    negotiation.Id, 1, Negotiation.StatusAwaitingRequesterApproval, Negotiation.StatusOffered,
+            _repository.Setup(r => r.TryMarkSentAsync(
+                    negotiation.Id, 1, Negotiation.StatusAwaitingRequesterApproval,
                     fresh, It.IsAny<CancellationToken>()))
                 .ReturnsAsync(updated);
 
@@ -643,8 +643,8 @@ namespace calendar_service.Tests
                 It.IsAny<CancellationToken>()), Times.Never);
 
         private void AssertNoSendWrite() =>
-            _repository.Verify(r => r.TryUpdateStatusAndExpirationAsync(
-                It.IsAny<string>(), It.IsAny<int>(), It.IsAny<string>(), It.IsAny<string>(),
+            _repository.Verify(r => r.TryMarkSentAsync(
+                It.IsAny<string>(), It.IsAny<int>(), It.IsAny<string>(),
                 It.IsAny<DateTime>(), It.IsAny<CancellationToken>()), Times.Never);
 
         private Task<Negotiation> Propose(

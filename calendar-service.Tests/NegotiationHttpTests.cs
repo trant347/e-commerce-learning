@@ -22,6 +22,7 @@ namespace calendar_service.Tests;
 public sealed class NegotiationHttpTests : IAsyncLifetime
 {
     private const string Route = "/api/negotiations";
+    private const string InboxRoute = "/api/taskmasters/me/negotiations";
     private const string SigningKey = "calendar-negotiation-test-signing-key";
     private const string Profile = """{"id":"profile-1","ownerUsername":"bob"}""";
     private const string ValidBody = """
@@ -301,11 +302,73 @@ public sealed class NegotiationHttpTests : IAsyncLifetime
     [Theory]
     [InlineData(Route)]
     [InlineData(Route + "/65a000000000000000000002")]
+    [InlineData(InboxRoute)]
+    [InlineData(InboxRoute + "/65a000000000000000000002")]
     public async Task Read_RejectsUnauthenticatedCallerBeforeStorageAccess(string path)
     {
         using var response = await GetAsync(path, token: null);
         await AssertErrorAsync(response, HttpStatusCode.Unauthorized, "Unauthenticated");
         AssertNoLookupOrWrite();
+    }
+
+    [Fact]
+    public async Task TaskMasterInbox_UsesBearerOwnerAndReturnsCurrentTermsAndHistory()
+    {
+        var sent = Countered(expired: true, firstSentAtUtc: Now.AddDays(-2));
+        _repository.Setup(repo => repo.ListForTaskMasterAsync("bob", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<Negotiation> { sent });
+        _repository.Setup(repo => repo.ListForTaskMasterAsync("alice", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<Negotiation>());
+        _repository.Setup(repo => repo.GetForTaskMasterAsync(sent.Id, "bob", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(sent);
+
+        using var list = await GetAsync($"{InboxRoute}?taskMasterUsername=alice", Token(subject: "bob"));
+        using var requester = await GetAsync($"{InboxRoute}?taskMasterUsername=bob", Token());
+        using var detail = await GetAsync($"{InboxRoute}/{sent.Id}", Token(subject: "bob"));
+
+        Assert.Equal(HttpStatusCode.OK, list.StatusCode);
+        using var document = await ReadJsonAsync(list);
+        var item = Assert.Single(document.RootElement.EnumerateArray());
+        Assert.Equal(sent.Id, item.GetProperty("id").GetString());
+        Assert.Equal("COUNTERED", item.GetProperty("status").GetString());
+        Assert.Equal("2030-07-10T09:00:00Z", item.GetProperty("expiresAtUtc").GetString());
+        Assert.Equal(2, item.GetProperty("currentOfferVersion").GetInt32());
+        Assert.Equal(50m, item.GetProperty("currentOffer").GetProperty("ratePerHour").GetDecimal());
+        Assert.Equal(new[] { "initial", "counter" },
+            item.GetProperty("offers").EnumerateArray().Select(offer => offer.GetProperty("offerId").GetString()));
+        Assert.Equal(new[]
+        {
+            "createdAtUtc", "currentOffer", "currentOfferVersion", "expiresAtUtc",
+            "id", "offers", "status", "taskMasterId", "updatedAtUtc"
+        }, Names(item));
+        Assert.Equal(HttpStatusCode.OK, detail.StatusCode);
+        Assert.Equal(item.GetRawText(), await detail.Content.ReadAsStringAsync());
+        Assert.Equal(HttpStatusCode.OK, requester.StatusCode);
+        Assert.Equal("[]", await requester.Content.ReadAsStringAsync());
+        Assert.Empty(_product.Requests);
+        _bookings.VerifyNoOtherCalls();
+    }
+
+    [Theory]
+    [InlineData("alice", false)]
+    [InlineData("Bob", false)]
+    [InlineData("admin", true)]
+    [InlineData("bob", false)]
+    public async Task TaskMasterDetail_TreatsNonOwnedAndHiddenItemsExactlyLikeMissing(string subject, bool admin)
+    {
+        const string unavailableId = "65a000000000000000000002";
+        const string missingId = "65a000000000000000000003";
+        _repository.Setup(repo => repo.GetForTaskMasterAsync(It.IsAny<string>(), subject, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((Negotiation?)null);
+        var token = Token(subject: subject, admin: admin);
+
+        using var unavailable = await GetAsync($"{InboxRoute}/{unavailableId}?taskMasterUsername=bob", token);
+        using var missing = await GetAsync($"{InboxRoute}/{missingId}", token);
+
+        await AssertErrorAsync(unavailable, HttpStatusCode.NotFound, "NotFound");
+        Assert.Equal(missing.StatusCode, unavailable.StatusCode);
+        Assert.Equal(await missing.Content.ReadAsStringAsync(), await unavailable.Content.ReadAsStringAsync());
+        Assert.Empty(_product.Requests);
     }
 
     [Theory]
@@ -528,7 +591,7 @@ public sealed class NegotiationHttpTests : IAsyncLifetime
         AssertNoLookupOrWrite();
     }
 
-    private static Negotiation Countered(bool expired = false)
+    private static Negotiation Countered(bool expired = false, DateTime? firstSentAtUtc = null)
     {
         var first = new OfferRevision
         {
@@ -546,6 +609,7 @@ public sealed class NegotiationHttpTests : IAsyncLifetime
             RequesterUsername = "alice", TaskMasterUsername = "bob", TaskMasterId = "profile-1",
             Status = "COUNTERED", ExpiresAt = counter.ExpiresAt, CreatedAt = first.CreatedAt,
             UpdatedAt = counter.CreatedAt, CurrentOfferVersion = 2, CurrentOfferId = counter.OfferId,
+            FirstSentAtUtc = firstSentAtUtc,
             Offers = new[] { first, counter }
         };
     }

@@ -38,5 +38,9 @@ namespace calendar_service.Model
 
         [BsonDateTimeOptions(Kind = DateTimeKind.Utc)]
         public DateTime UpdatedAt { get; init; }
+
+        [BsonIgnoreIfNull]
+        [BsonDateTimeOptions(Kind = DateTimeKind.Utc)]
+        public DateTime? FirstSentAtUtc { get; init; }
     }
 }
