@@ -1124,7 +1124,10 @@ even though the version has not advanced:
 ### 18.2 TaskMaster negotiation REST contract (AH-08)
 
 AH-08.2 implements the list and detail routes and their durable visibility
-gate. AH-08.3 implements the action routes; the UI is still planned.
+gate. AH-08.3 implements the action routes. AH-08.4 adds a separate
+**Negotiation Requests** entry beside **Booking Requests** for TaskMasters:
+`/negotiations/incoming` lists offers and `/negotiations/incoming/{id}`
+shows the current terms and immutable history.
 
 The TaskMaster inbox is separate from the requester routes in §18.1. Use
 `/api/taskmasters/me/negotiations` in calendar-service and
@@ -1200,10 +1203,12 @@ and a separately reviewed migration. Requesters retain their AH-07 access.
 | `CANCELLED`, `EXPIRED` | Only with send evidence | None; a previously sent offer stays visible, an unsent record stays hidden. |
 
 Reads return the persisted status and do not expire or mutate the record.
-Only enable controls for a visible `OFFERED` record before the aggregate
-`expiresAtUtc`: an overdue `OFFERED` record is still visible, but not
-actionable. `AGREED` means accepted terms, not a booking; display neither
-acceptance nor booking as complete while an action is pending.
+The detail view shows the aggregate expiry with the current terms and each
+revision's original expiry in history. Controls appear only for a visible
+`OFFERED` record before the aggregate `expiresAtUtc`; the counter control is
+also hidden at the six-revision cap. While a response is pending, the UI
+keeps the existing status and disables submission. `AGREED` displays as
+**Agreed — not yet booked**, distinct from `BOOKING_CREATED`.
 
 #### Preconditions, response, and conflicts
 
@@ -1238,10 +1243,11 @@ Use the safe `{code, message}` envelope. Errors for this route family are:
 | `500 Internal Server Error`, `503 Service Unavailable` | `InternalError`, `DependencyUnavailable` | Unexpected fault or temporary dependency failure; never report failure as an empty inbox. |
 
 Only `StaleWrite` adds `currentOfferVersion` and `currentStatus`, and
-only for an authorized, visible item. On stale conflict, reload the detail
-and replace the displayed terms, expiry, and action state. If detail returns
-`404`, remove the item and clear its detail. Never silently retry with the
-new preconditions: require a fresh decision on the reloaded terms.
+only for an authorized, visible item. The detail view explains a stale
+conflict, discards any open counter form, and reloads the current terms,
+expiry, and action state. A `404` on reload clears the detail; returning
+to the inbox fetches a fresh list. The UI never retries the mutation with
+new preconditions: it requires a fresh decision on the reloaded terms.
 
 #### Examples
 
@@ -1302,9 +1308,9 @@ out of the inbox and return `404` on detail and actions.
 }
 ```
 
-The TaskMaster UI, TaskMaster agent/MCP, requester approval/send endpoint,
-booking conversion, and account-deletion behavior are not implemented by
-these routes.
+The TaskMaster UI uses only these TaskMaster REST routes. TaskMaster
+agent/MCP, requester approval/send, notification delivery, booking
+conversion, and account-deletion behavior are outside AH-08.
 
 ---
 

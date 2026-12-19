@@ -394,7 +394,7 @@ cancel → stale retry, countered revise and decline, both mutation
 preconditions, and requester-only ownership. The full calendar suite passed
 against disposable MongoDB 6 (506 passed, 0 failed, 0 skipped).
 
-### [ ] AH-08 - Add TaskMaster negotiation APIs and UI
+### [x] AH-08 - Add TaskMaster negotiation APIs and UI
 
 **Estimate:** 1-2 weeks  
 **Dependencies:** AH-06  
@@ -416,6 +416,17 @@ against disposable MongoDB 6 (506 passed, 0 failed, 0 skipped).
 - A stale UI action returns a conflict and reloads current terms.
 - The UI never displays a pending request as completed.
 - API, React, and focused browser/component tests cover the primary flow.
+
+**Completion evidence:** [Spec §18.2](AI_HIRING_AGENT_SPEC.md#182-taskmaster-negotiation-rest-contract-ah-08)
+documents the five TaskMaster routes, confirmed-send visibility, and the
+separate **Negotiation Requests** UI. The frontend build passed, along with
+139 React tests and all 539 calendar tests against disposable MongoDB 6.
+An isolated Chromium run with real BFF and calendar services and seeded
+sent offers verified menu navigation, inbox visibility, counter and
+immutable history, accept and decline, and safe `404` responses for
+non-owners and unsent records. A second owner tab changed the status
+without changing the offer version; the stale tab received `409`, reloaded
+the current status, and did not retry the action.
 
 ### [ ] AH-09 - Expose negotiation MCP tools
 

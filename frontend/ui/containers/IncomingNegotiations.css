@@ -1,0 +1,44 @@
+.negotiation-panel {
+    margin: 12px 0;
+    padding: 16px;
+    border: 1px solid #e1dfdd;
+    border-radius: 6px;
+    background: #fff;
+}
+
+.negotiation-terms {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    gap: 4px 12px;
+}
+
+.negotiation-terms dt {
+    font-weight: 600;
+}
+
+.negotiation-terms dd {
+    margin: 0;
+    overflow-wrap: anywhere;
+}
+
+.negotiation-message {
+    white-space: pre-wrap;
+}
+
+.negotiation-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 12px;
+}
+
+.negotiation-counter-form {
+    display: grid;
+    gap: 8px;
+    max-width: 26rem;
+}
+
+.negotiation-counter-form label {
+    display: grid;
+    gap: 4px;
+}

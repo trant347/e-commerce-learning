@@ -166,6 +166,14 @@ export default function(props) {
                                             )}
 
                                             {isTaskMaster && (
+                                                <Menu.Item name='incoming-negotiations'>
+                                                    <StyledLinkHovered as={Link} to='/negotiations/incoming'>
+                                                        <i className="inbox icon" /> Negotiation Requests
+                                                    </StyledLinkHovered>
+                                                </Menu.Item>
+                                            )}
+
+                                            {isTaskMaster && (
                                                 <Menu.Item name='my-calendar'>
                                                     <StyledLinkHovered onClick={() => navigate('/my-calendar')}>
                                                         <i className="calendar outline icon" /> My Calendar
