@@ -25,6 +25,7 @@ const AsyncApplicationReview = React.lazy(() => import('../components/applicatio
 const AsyncAdminApplicationsList = React.lazy(() => import('../components/admin-applications/AdminApplicationsList'));
 const AsyncAdminCategories = React.lazy(() => import('../components/admin-categories/AdminCategories'));
 const AsyncIncomingBookings = React.lazy(() => import('./IncomingBookings'));
+const AsyncIncomingNegotiations = React.lazy(() => import('./IncomingNegotiations'));
 const AsyncMyCalendar = React.lazy(() => import('./MyCalendar'));
 const AsyncSubmitProof = React.lazy(() => import('./SubmitProof'));
 const AsyncPayBooking = React.lazy(() => import('./PayBooking'));
@@ -73,6 +74,8 @@ export default class App extends React.Component<{}, IAppContext> {
                                     <Route path="/admin/applications" element={<AsyncAdminApplicationsList />} />
                                     <Route path="/admin/categories" element={<AsyncAdminCategories />} />
                                     <Route path="/bookings/incoming" element={<AsyncIncomingBookings />} />
+                                    <Route path="/negotiations/incoming" element={<AsyncIncomingNegotiations />} />
+                                    <Route path="/negotiations/incoming/:id" element={<AsyncIncomingNegotiations />} />
                                     <Route path="/my-calendar" element={<AsyncMyCalendar />} />
                                     <Route path="/booking/:id/submit-proof" element={<AsyncSubmitProof />} />
                                     <Route path="/booking/:id/pay" element={<AsyncPayBooking />} />

@@ -421,10 +421,11 @@ negotiation `EXPIRED`. The sole exception is sending an approved draft from
 `AWAITING_REQUESTER_APPROVAL`: draft expiry does not block sending. The returned
 `ResetsExpiration` flag requires the application service to assign a fresh future
 `ExpiresAt` atomically with `OFFERED`, without rewriting immutable offer history.
-The send write matches the expected version and status and updates only status,
-the aggregate `ExpiresAt`, and the timestamp; revision 1 keeps its original
-expiration as history. The new expiration must be a future UTC time no later
-than the current offer's slot start.
+The send write matches the expected version and status and atomically sets
+`OFFERED`, the aggregate `ExpiresAt`, `UpdatedAt`, and `FirstSentAtUtc` if
+the first-send marker is still unset. Revision 1 keeps its original
+expiration as history. The new expiration must be a future UTC time no
+later than the current offer's slot start.
 
 The policy checks both the client's expected revision and expected status.
 Callers must also condition writes on that same client-provided pair so races
@@ -484,6 +485,7 @@ A TaskMaster may have multiple independent negotiation documents.
 | `CurrentOfferId` | string | Current active offer |
 | `BookingId` | string? | Booking created from the agreement |
 | `ExpiresAt` | DateTime | Offer expiration |
+| `FirstSentAtUtc` | DateTime? | Internal evidence of the first send; absent for unsent or unknown history, never changed once set |
 | `CreatedAt` | DateTime | Audit timestamp |
 | `UpdatedAt` | DateTime | Audit timestamp |
 
@@ -1118,6 +1120,197 @@ even though the version has not advanced:
   "currentStatus": "CANCELLED"
 }
 ```
+
+### 18.2 TaskMaster negotiation REST contract (AH-08)
+
+AH-08.2 implements the list and detail routes and their durable visibility
+gate. AH-08.3 implements the action routes. AH-08.4 adds a separate
+**Negotiation Requests** entry beside **Booking Requests** for TaskMasters:
+`/negotiations/incoming` lists offers and `/negotiations/incoming/{id}`
+shows the current terms and immutable history.
+
+The TaskMaster inbox is separate from the requester routes in §18.1. Use
+`/api/taskmasters/me/negotiations` in calendar-service and
+`/calendar-service/api/taskmasters/me/negotiations` in the browser, through
+the existing calendar BFF proxy. `me` is the authenticated owner, not a
+profile ID or username supplied by the browser. The inbox spans that
+owner's TaskMaster profiles.
+
+| Method and calendar path | JSON request body | Success |
+|---|---|---|
+| `GET /api/taskmasters/me/negotiations` | None | `200 OK` with `NegotiationResponse[]` (`[]` if empty), newest created first with descending ID as the tie-breaker. Only visible records are returned. |
+| `GET /api/taskmasters/me/negotiations/{id}` | None | `200 OK` with the visible negotiation's current terms and history. |
+| `POST /api/taskmasters/me/negotiations/{id}/counter` | Both preconditions and the full replacement offer terms from §18.1 | `200 OK` with the updated `NegotiationResponse`: `COUNTERED`, with the next immutable `TASKMASTER` offer appended. |
+| `POST /api/taskmasters/me/negotiations/{id}/accept` | `NegotiationPrecondition` | `200 OK` with the updated `NegotiationResponse`: `AGREED`, with version and history unchanged. |
+| `POST /api/taskmasters/me/negotiations/{id}/decline` | `NegotiationPrecondition` | `200 OK` with the updated `NegotiationResponse`: `DECLINED`, with version and history unchanged. |
+
+#### Owner authorization and visibility
+
+Require the existing user bearer JWT and a usable authenticated subject
+before body validation. Do not accept delegated MCP tokens. The subject must
+match the aggregate's stored `TaskMasterUsername` exactly (ordinal). The
+owner is established from product-service at draft creation, as in §9.2;
+do not accept an owner from request data or substitute a fresh profile
+lookup, requester identity, or an administrative role.
+
+Require **both** owner match and durable evidence of the first approved
+send on the server for list, detail, and all actions. The inbox query must
+apply both gates before returning results, not rely on UI filtering.
+`ListForTaskMasterAsync` and `GetForTaskMasterAsync` apply the same owner,
+send-evidence, and visible-status filter. The general `GetAsync` allows either
+participant and is not sufficient for this route family. On item routes
+check visibility before returning or acting on the resource,
+including before exposing stale version or status. Use the same generic
+`404 NotFound` for missing, hidden, and non-owned items, even if the caller
+is their requester. Do not expose terms, history, status, or existence.
+AH-07's requester-only reads, mutations, and error semantics are unchanged.
+
+#### Durable send evidence
+
+Before AH-08.2, `Negotiation` stored the current state and immutable offer
+revisions, but no record of the send transition. Sending reset the aggregate
+expiry without appending a revision. A later cancel or expiry overwrites
+the status and update timestamp, so an older first-revision `CANCELLED` or
+`EXPIRED` document does not reliably say whether it was sent.
+
+The aggregate now stores one internal nullable UTC timestamp, `FirstSentAtUtc`.
+It is absent on draft creation. `NegotiationService.SendOfferAsync` uses
+`NegotiationRepository.TryMarkSentAsync` to stamp it only in the same
+successful conditional write as the initial
+`AWAITING_REQUESTER_APPROVAL` → `OFFERED` transition, along with status,
+expiry, and `UpdatedAt`. The write matches the ID, expected offer version,
+expected status, and an unset send marker. A losing write cannot stamp it.
+Never set it on request-approval or revise, and never overwrite or clear it
+on any later transition. It records that the offer crossed the send boundary, not that
+a notification arrived or that the TaskMaster read it; the stamp is not
+approval proof. Approval-bound authorization for send remains separate
+(§9.2 and AH-09).
+
+**Legacy policy:** Fail closed when positive send evidence is absent or
+unknown, even for an apparently sent record. Do not synthesize stamps from
+current state, expiry differences, or offer history. No backfill is part of
+this contract; any later repair needs independently verifiable send evidence
+and a separately reviewed migration. Requesters retain their AH-07 access.
+
+#### Visibility and action matrix
+
+| Persisted status | Visible to the stored TaskMaster owner? | TaskMaster actions |
+|---|---|---|
+| `DRAFT`, `AWAITING_REQUESTER_APPROVAL` | Never | None |
+| `OFFERED` | Only with send evidence | Accept, decline, or counter while unexpired; counter also requires room for a new revision. |
+| `COUNTERED` | Only with send evidence | None; waiting for the requester. |
+| `AGREED`, `BOOKING_CREATED`, `DECLINED` | Only with send evidence | None; read-only history. |
+| `CANCELLED`, `EXPIRED` | Only with send evidence | None; a previously sent offer stays visible, an unsent record stays hidden. |
+
+Reads return the persisted status and do not expire or mutate the record.
+The detail view shows the aggregate expiry with the current terms and each
+revision's original expiry in history. Controls appear only for a visible
+`OFFERED` record before the aggregate `expiresAtUtc`; the counter control is
+also hidden at the six-revision cap. While a response is pending, the UI
+keeps the existing status and disables submission. `AGREED` displays as
+**Agreed — not yet booked**, distinct from `BOOKING_CREATED`.
+
+#### Preconditions, response, and conflicts
+
+Every action requires `expectedOfferVersion` (positive integer) **and**
+`expectedStatus` (nonblank string, copied exactly from the last read).
+Forward the pair unchanged to the corresponding negotiation service action;
+do not replace it with values from the visibility lookup. The service
+applies §9.2 and the atomic write matches both fields, including when a
+competing action changes only status. Accept rechecks the current slot;
+counter validates the full terms from §18.1 (including the same currency)
+and checks the proposed slot. Neither reserves time or creates a booking.
+Decline does not recheck availability. The six-revision cap blocks only
+countering, not accepting or declining. All three are blocked at expiry.
+
+List items, detail, and successful actions reuse §18.1's `NegotiationResponse`
+and `OfferResponse` DTOs. Return `id`, `taskMasterId`, `status`,
+`currentOfferVersion`, `currentOffer`, `expiresAtUtc`, `createdAtUtc`,
+`updatedAtUtc`, and all immutable `offers` in ascending version order.
+The aggregate expiry governs actions; an offer revision retains its own
+historical expiry. Do not serialize the persistence model, participant
+usernames, the send marker, or approval metadata.
+
+Use the safe `{code, message}` envelope. Errors for this route family are:
+
+| HTTP | `code` | Meaning |
+|---|---|---|
+| `400 Bad Request` | `ValidationFailed` | Malformed body, a missing or invalid precondition, or invalid counter terms. Request-shape validation does not depend on item existence. |
+| `401 Unauthorized` | `Unauthenticated` | Missing/invalid user JWT or unusable subject. |
+| `403 Forbidden` | `UnauthorizedParticipant` | For a visible item, §9.2 reserves this action for the other actor in the current state (e.g. accept or decline in `COUNTERED`). |
+| `404 Not Found` | `NotFound` | The item does not exist or is not visible to this caller; use the same response for both. |
+| `409 Conflict` | `StaleWrite`, `InvalidTransition`, `OfferExpired`, `SlotUnavailable`, `OfferLimitReached` | Precondition mismatch or lost write, unsupported action in the state, expiry, occupied slot, or revision cap, respectively. |
+| `500 Internal Server Error`, `503 Service Unavailable` | `InternalError`, `DependencyUnavailable` | Unexpected fault or temporary dependency failure; never report failure as an empty inbox. |
+
+Only `StaleWrite` adds `currentOfferVersion` and `currentStatus`, and
+only for an authorized, visible item. The detail view explains a stale
+conflict, discards any open counter form, and reloads the current terms,
+expiry, and action state. A `404` on reload clears the detail; returning
+to the inbox fetches a fresh list. The UI never retries the mutation with
+new preconditions: it requires a fresh decision on the reloaded terms.
+
+#### Examples
+
+`GET /calendar-service/api/taskmasters/me/negotiations/65a000000000000000000002`
+returns `200 OK` for the owner after the initial send. The aggregate has a
+new expiry; the original draft revision is unchanged:
+
+```json
+{
+  "id": "65a000000000000000000002",
+  "taskMasterId": "65a000000000000000000001",
+  "status": "OFFERED",
+  "currentOfferVersion": 1,
+  "currentOffer": {
+    "offerId": "a39849e3-1d9e-4ad0-8275-172c15ca7e84",
+    "version": 1,
+    "proposedBy": "REQUESTER",
+    "slotStartUtc": "2030-07-12T15:00:00Z",
+    "durationHours": 2,
+    "ratePerHour": 45.50,
+    "currency": "USD",
+    "message": "Please bring a ladder.",
+    "createdAtUtc": "2030-07-10T10:00:00Z",
+    "expiresAtUtc": "2030-07-11T19:00:00Z"
+  },
+  "expiresAtUtc": "2030-07-12T12:00:00Z",
+  "createdAtUtc": "2030-07-10T10:00:00Z",
+  "updatedAtUtc": "2030-07-11T20:00:00Z",
+  "offers": [
+    {
+      "offerId": "a39849e3-1d9e-4ad0-8275-172c15ca7e84",
+      "version": 1,
+      "proposedBy": "REQUESTER",
+      "slotStartUtc": "2030-07-12T15:00:00Z",
+      "durationHours": 2,
+      "ratePerHour": 45.50,
+      "currency": "USD",
+      "message": "Please bring a ladder.",
+      "createdAtUtc": "2030-07-10T10:00:00Z",
+      "expiresAtUtc": "2030-07-11T19:00:00Z"
+    }
+  ]
+}
+```
+
+If the requester subsequently cancels, `POST` to the same URL with
+`/accept` appended and `{"expectedOfferVersion":1,"expectedStatus":"OFFERED"}`
+returns `409 Conflict` to the owner. Reload shows read-only `CANCELLED`
+history; a version-1 draft cancelled **before** sending would instead stay
+out of the inbox and return `404` on detail and actions.
+
+```json
+{
+  "code": "StaleWrite",
+  "message": "The negotiation no longer has the expected offer version and status.",
+  "currentOfferVersion": 1,
+  "currentStatus": "CANCELLED"
+}
+```
+
+The TaskMaster UI uses only these TaskMaster REST routes. TaskMaster
+agent/MCP, requester approval/send, notification delivery, booking
+conversion, and account-deletion behavior are outside AH-08.
 
 ---
 

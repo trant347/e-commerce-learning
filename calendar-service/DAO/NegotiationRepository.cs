@@ -15,6 +15,17 @@ namespace calendar_service.Services.DAO
             Negotiation.StatusAgreed
         };
 
+        private static readonly string[] TaskMasterVisibleStatuses =
+        {
+            Negotiation.StatusOffered,
+            Negotiation.StatusCountered,
+            Negotiation.StatusAgreed,
+            Negotiation.StatusBookingCreated,
+            Negotiation.StatusDeclined,
+            Negotiation.StatusExpired,
+            Negotiation.StatusCancelled
+        };
+
         private readonly IMongoCollection<Negotiation> _collection;
 
         public NegotiationRepository(IMongoDBService database)
@@ -68,6 +79,18 @@ namespace calendar_service.Services.DAO
             return await _collection.Find(n => n.Id == id).FirstOrDefaultAsync(cancellationToken);
         }
 
+        public async Task<Negotiation?> GetForTaskMasterAsync(
+            string id, string taskMasterUsername, CancellationToken cancellationToken = default)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(taskMasterUsername);
+            if (!ObjectId.TryParse(id, out _))
+                return null;
+
+            var match = VisibleForTaskMaster(taskMasterUsername) & Builders<Negotiation>.Filter.Eq(n => n.Id, id);
+            return await _collection.Find(match, new FindOptions { Collation = Collation.Simple })
+                .FirstOrDefaultAsync(cancellationToken);
+        }
+
         public async Task<Negotiation?> TryAppendOfferAsync(
             string id, int expectedOfferVersion, string expectedStatus,
             OfferRevision offer, string newStatus, CancellationToken cancellationToken = default)
@@ -109,13 +132,17 @@ namespace calendar_service.Services.DAO
             string newStatus, CancellationToken cancellationToken = default) =>
             TryUpdateStateAsync(id, expectedOfferVersion, expectedStatus, newStatus, null, null, cancellationToken);
 
-        public Task<Negotiation?> TryUpdateStatusAndExpirationAsync(
-            string id, int expectedOfferVersion, string expectedStatus,
-            string newStatus, DateTime newExpiresAtUtc, CancellationToken cancellationToken = default)
+        public Task<Negotiation?> TryMarkSentAsync(
+            string id, int expectedOfferVersion, string expectedStatus, DateTime newExpiresAtUtc,
+            CancellationToken cancellationToken = default)
         {
             if (newExpiresAtUtc.Kind != DateTimeKind.Utc)
                 throw new ArgumentException("The new expiration must be a UTC time.", nameof(newExpiresAtUtc));
-            return TryUpdateStateAsync(id, expectedOfferVersion, expectedStatus, newStatus, newExpiresAtUtc, null, cancellationToken);
+            if (expectedStatus != Negotiation.StatusAwaitingRequesterApproval)
+                return Task.FromResult<Negotiation?>(null);
+
+            return TryUpdateStateAsync(id, expectedOfferVersion, expectedStatus, Negotiation.StatusOffered,
+                newExpiresAtUtc, null, cancellationToken);
         }
 
         public Task<Negotiation?> TryExpireAsync(
@@ -132,7 +159,7 @@ namespace calendar_service.Services.DAO
 
         private async Task<Negotiation?> TryUpdateStateAsync(
             string id, int expectedOfferVersion, string expectedStatus,
-            string newStatus, DateTime? newExpiresAtUtc, DateTime? dueAtOrBeforeUtc, CancellationToken cancellationToken)
+            string newStatus, DateTime? sentOfferExpiresAtUtc, DateTime? dueAtOrBeforeUtc, CancellationToken cancellationToken)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(expectedStatus);
             ArgumentException.ThrowIfNullOrWhiteSpace(newStatus);
@@ -149,11 +176,15 @@ namespace calendar_service.Services.DAO
                 & filter.Eq(n => n.Status, expectedStatus);
             if (dueAtOrBeforeUtc is { } cutoff)
                 match &= filter.Lte(n => n.ExpiresAt, cutoff);
+            var updatedAt = DateTime.UtcNow;
             var update = Builders<Negotiation>.Update
                 .Set(n => n.Status, newStatus)
-                .Set(n => n.UpdatedAt, DateTime.UtcNow);
-            if (newExpiresAtUtc is { } expiresAt)
-                update = update.Set(n => n.ExpiresAt, expiresAt);
+                .Set(n => n.UpdatedAt, updatedAt);
+            if (sentOfferExpiresAtUtc is { } expiresAt)
+            {
+                match &= filter.Eq(n => n.FirstSentAtUtc, null);
+                update = update.Set(n => n.ExpiresAt, expiresAt).Set(n => n.FirstSentAtUtc, updatedAt);
+            }
 
             return await _collection.FindOneAndUpdateAsync(
                 match, update,
@@ -174,9 +205,17 @@ namespace calendar_service.Services.DAO
             string taskMasterUsername, CancellationToken cancellationToken = default)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(taskMasterUsername);
-            return _collection.Find(n => n.TaskMasterUsername == taskMasterUsername)
+            return _collection.Find(VisibleForTaskMaster(taskMasterUsername), new FindOptions { Collation = Collation.Simple })
                 .SortByDescending(n => n.CreatedAt).ThenByDescending(n => n.Id)
                 .ToListAsync(cancellationToken);
+        }
+
+        private static FilterDefinition<Negotiation> VisibleForTaskMaster(string taskMasterUsername)
+        {
+            var filter = Builders<Negotiation>.Filter;
+            return filter.Eq(n => n.TaskMasterUsername, taskMasterUsername)
+                & filter.Ne(n => n.FirstSentAtUtc, null)
+                & filter.In(n => n.Status, TaskMasterVisibleStatuses);
         }
 
         public Task<List<Negotiation>> FindDueForExpirationAsync(

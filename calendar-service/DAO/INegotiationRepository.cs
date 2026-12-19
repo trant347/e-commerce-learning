@@ -6,6 +6,8 @@ namespace calendar_service.Services.DAO
     {
         Task CreateAsync(Negotiation negotiation, CancellationToken cancellationToken = default);
         Task<Negotiation?> GetByIdAsync(string id, CancellationToken cancellationToken = default);
+        Task<Negotiation?> GetForTaskMasterAsync(
+            string id, string taskMasterUsername, CancellationToken cancellationToken = default);
 
         /// <summary>Atomically appends the next revision, or returns null if the state, history, or offer cap no longer permits it.</summary>
         Task<Negotiation?> TryAppendOfferAsync(
@@ -17,10 +19,10 @@ namespace calendar_service.Services.DAO
             string id, int expectedOfferVersion, string expectedStatus,
             string newStatus, CancellationToken cancellationToken = default);
 
-        /// <summary>Atomically changes status and the aggregate expiration without touching offer history, or returns null if the expected state does not match.</summary>
-        Task<Negotiation?> TryUpdateStatusAndExpirationAsync(
-            string id, int expectedOfferVersion, string expectedStatus,
-            string newStatus, DateTime newExpiresAtUtc, CancellationToken cancellationToken = default);
+        /// <summary>Atomically records the initial send and fresh expiry, or returns null if the offer is no longer awaiting its first send.</summary>
+        Task<Negotiation?> TryMarkSentAsync(
+            string id, int expectedOfferVersion, string expectedStatus, DateTime newExpiresAtUtc,
+            CancellationToken cancellationToken = default);
 
         Task<List<Negotiation>> ListForRequesterAsync(
             string requesterUsername, CancellationToken cancellationToken = default);

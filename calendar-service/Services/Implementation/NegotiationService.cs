@@ -89,6 +89,11 @@ namespace calendar_service.Services.Implementation
             string? callerUsername, CancellationToken cancellationToken = default) =>
             repository.ListForRequesterAsync(RequireCaller(callerUsername), cancellationToken);
 
+        public async Task<Negotiation> GetForTaskMasterAsync(
+            string id, string? callerUsername, CancellationToken cancellationToken = default) =>
+            await repository.GetForTaskMasterAsync(id, RequireCaller(callerUsername), cancellationToken)
+                ?? throw new NegotiationDomainException(NegotiationError.NotFound, "Negotiation could not be found.");
+
         public Task<List<Negotiation>> ListForTaskMasterAsync(
             string? callerUsername, CancellationToken cancellationToken = default) =>
             repository.ListForTaskMasterAsync(RequireCaller(callerUsername), cancellationToken);
@@ -232,9 +237,8 @@ namespace calendar_service.Services.Implementation
             }
 
             var updated = transition.ResetsExpiration
-                ? await repository.TryUpdateStatusAndExpirationAsync(
-                    negotiation.Id, expectedOfferVersion, expectedStatus, transition.NewStatus,
-                    newExpiresAtUtc!.Value, cancellationToken)
+                ? await repository.TryMarkSentAsync(
+                    negotiation.Id, expectedOfferVersion, expectedStatus, newExpiresAtUtc!.Value, cancellationToken)
                 : await repository.TryUpdateStatusAsync(
                     negotiation.Id, expectedOfferVersion, expectedStatus, transition.NewStatus, cancellationToken);
             return updated ?? await ThrowLostRaceAsync(negotiation.Id, cancellationToken);
