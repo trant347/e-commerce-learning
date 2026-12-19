@@ -1043,10 +1043,9 @@ human-readable string). Do not expose resource details on `401`, `403`, or `404`
 Only `StaleWrite` adds `currentOfferVersion` and `currentStatus` to the error
 body, and only for the authorized requester. These are the latest values
 observed by the service; reload detail for current terms before retrying.
-Calendar's existing TaskMaster HTTP client currently collapses non-success
-responses and exceptions into a missing profile result. AH-07 implementation
-must preserve the distinction for draft creation to meet this contract; do not
-change the behavior of direct booking as part of this contract.
+Draft creation uses a negotiation-specific TaskMaster lookup that distinguishes
+a confirmed `404` from an upstream failure. The direct-booking lookup keeps
+its existing behavior.
 
 #### Examples
 
@@ -1216,9 +1215,10 @@ Run browser scenarios with the repository's single-worker Playwright setup again
 AH-06 is complete at the calendar-service domain and service level: negotiation
 state transitions, participant authorization, expected version/status
 concurrency, availability re-checks without reservation, and system-only
-expiry, with Mongo-backed race coverage. Not yet built for this phase: REST/UI
-endpoints, MCP tools with approval-bound authorization, a scheduled expiration
-job, Kafka negotiation events, and booking conversion.
+expiry, with Mongo-backed race coverage. AH-07 implements the requester REST
+routes in §18.1. Not yet built for this phase: TaskMaster REST/UI, MCP tools
+with approval-bound authorization, a scheduled expiration job, Kafka
+negotiation events, and booking conversion.
 
 ### Phase 3 - Durable agent
 

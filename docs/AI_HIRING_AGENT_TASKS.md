@@ -359,12 +359,12 @@ only occupied bookings, never reserves, and direct-booking code is unchanged.
 transition and the main rejection paths. `NegotiationRepositoryMongoIntegrationTests`
 covers independent service instances racing to counter, accept versus cancel,
 and send versus expire, plus offer-six expiry with intact history. The calendar
-suite passed against MongoDB 6 (444 passed, 0 failed). Out of scope and still
-open: REST/UI (AH-07/AH-08), MCP tools and approval-bound send authorization
+suite passed against MongoDB 6 (444 passed, 0 failed). Outside AH-06: REST/UI
+(AH-07/AH-08), MCP tools and approval-bound send authorization
 (AH-09), scheduled expiration, event publishing (AH-10), and booking conversion
 (AH-21).
 
-### [ ] AH-07 - Add requester negotiation REST APIs
+### [x] AH-07 - Add requester negotiation REST APIs
 
 **Estimate:** 1 week  
 **Dependencies:** AH-06  
@@ -386,6 +386,13 @@ open: REST/UI (AH-07/AH-08), MCP tools and approval-bound send authorization
 - HTTP status codes distinguish validation, authorization, not-found, conflict,
   and infrastructure failures.
 - Controller tests cover all routes and authorization boundaries.
+
+**Completion evidence:** [Spec §18.1](AI_HIRING_AGENT_SPEC.md#181-requester-negotiation-rest-contract-ah-07)
+documents the six authenticated calendar routes behind the existing browser
+proxy. `NegotiationHttpTests` covers create → list/detail via `Location` →
+cancel → stale retry, countered revise and decline, both mutation
+preconditions, and requester-only ownership. The full calendar suite passed
+against disposable MongoDB 6 (506 passed, 0 failed, 0 skipped).
 
 ### [ ] AH-08 - Add TaskMaster negotiation APIs and UI
 

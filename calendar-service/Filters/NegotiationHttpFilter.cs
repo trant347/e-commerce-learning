@@ -43,8 +43,18 @@ public sealed class NegotiationHttpFilter(ILogger<NegotiationHttpFilter> logger)
                 Error(403, nameof(NegotiationError.UnauthorizedParticipant), "The caller is not authorized for this negotiation."),
             NegotiationDomainException { Error: NegotiationError.NotFound } =>
                 Error(404, nameof(NegotiationError.NotFound), "The requested resource could not be found."),
-            NegotiationDomainException { Error: NegotiationError.SlotUnavailable } ex =>
-                Error(409, nameof(NegotiationError.SlotUnavailable), ex.Message),
+            NegotiationDomainException { Error: NegotiationError.StaleWrite } ex =>
+                new ConflictObjectResult(new
+                {
+                    code = nameof(NegotiationError.StaleWrite),
+                    message = ex.Message,
+                    currentOfferVersion = ex.CurrentVersion,
+                    currentStatus = ex.CurrentStatus
+                }),
+            NegotiationDomainException { Error: NegotiationError.InvalidTransition
+                or NegotiationError.OfferExpired or NegotiationError.SlotUnavailable
+                or NegotiationError.OfferLimitReached } ex =>
+                Error(409, ex.Error.ToString(), ex.Message),
             TaskMasterDependencyException { IsUnavailable: false } =>
                 Error(502, "DependencyFailure", "The TaskMaster service returned an unusable response."),
             TaskMasterDependencyException or MongoConnectionException or MongoExecutionTimeoutException or TimeoutException =>

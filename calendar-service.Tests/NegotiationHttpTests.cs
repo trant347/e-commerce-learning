@@ -213,7 +213,7 @@ public sealed class NegotiationHttpTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Detail_FollowsCreateLocationWithoutLookingUpTheProfileAgain()
+    public async Task Requester_CreatesListsReadsAndCancelsDraft_ThenRejectsStaleStatus()
     {
         Negotiation? stored = null;
         _repository.Setup(repo => repo.CreateAsync(It.IsAny<Negotiation>(), It.IsAny<CancellationToken>()))
@@ -223,13 +223,35 @@ public sealed class NegotiationHttpTests : IAsyncLifetime
         using var created = await PostAsync(ValidBody, Token());
         Assert.Equal(HttpStatusCode.Created, created.StatusCode);
         Assert.NotNull(stored);
-        ExpectDetail(stored.Id, stored);
+        var id = stored.Id;
+        _repository.Setup(repo => repo.GetByIdAsync(id, It.IsAny<CancellationToken>())).ReturnsAsync(() => stored);
+        _repository.Setup(repo => repo.ListForRequesterAsync("alice", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<Negotiation> { stored });
+        ExpectStatusChange(stored, Negotiation.StatusCancelled, updated => stored = updated);
 
         var target = new Uri(new Uri(_client.BaseAddress!, Route), created.Headers.Location!);
+        using var list = await GetAsync(Route, Token());
         using var detail = await GetAsync(target.AbsolutePath, Token());
 
+        Assert.Equal(HttpStatusCode.OK, list.StatusCode);
         Assert.Equal(HttpStatusCode.OK, detail.StatusCode);
         Assert.Equal(await created.Content.ReadAsStringAsync(), await detail.Content.ReadAsStringAsync());
+        using var listed = await ReadJsonAsync(list);
+        Assert.Equal(id, Assert.Single(listed.RootElement.EnumerateArray()).GetProperty("id").GetString());
+
+        const string expected = """{"expectedOfferVersion":1,"expectedStatus":"DRAFT"}""";
+        var cancelPath = target.AbsolutePath + "/cancel";
+        using var cancelled = await PostAsync(expected, Token(), cancelPath);
+        Assert.Equal(HttpStatusCode.OK, cancelled.StatusCode);
+        using var cancelledDraft = await ReadJsonAsync(cancelled);
+        using var originalDraft = await ReadJsonAsync(detail);
+        AssertStatusOnlyUpdate(originalDraft.RootElement, cancelledDraft.RootElement, "CANCELLED");
+
+        using var stale = await PostAsync(expected, Token(), cancelPath);
+        await AssertStaleAsync(stale, 1, "CANCELLED");
+        _repository.Verify(repo => repo.TryUpdateStatusAsync(id, 1, "DRAFT", "CANCELLED", It.IsAny<CancellationToken>()), Times.Once);
+        _bookings.Verify(b => b.GetOccupiedBookingsAsync("profile-1", Slot, Slot.AddHours(2), It.IsAny<CancellationToken>()), Times.Once);
+        _bookings.VerifyNoOtherCalls();
         Assert.Single(_product.Requests);
     }
 
@@ -338,6 +360,127 @@ public sealed class NegotiationHttpTests : IAsyncLifetime
         Assert.Empty(_product.Requests);
     }
 
+    [Fact]
+    public async Task Revise_RejectsStaleVersionThenAppendsNewTermsWithoutChangingHistory()
+    {
+        var countered = Countered();
+        ExpectDetail(countered.Id, countered);
+        var path = $"{Route}/{countered.Id}/revise";
+        using var stale = await PostAsync(RevisionBody(1), Token(), path);
+        await AssertStaleAsync(stale, 2, "COUNTERED");
+        VerifyReadsWithoutWrites(countered.Id);
+
+        using var before = await GetAsync($"{Route}/{countered.Id}", Token());
+        using var beforeJson = await ReadJsonAsync(before);
+        ExpectAvailability();
+        _repository.Setup(repo => repo.TryAppendOfferAsync(countered.Id, 2, "COUNTERED",
+                It.IsAny<OfferRevision>(), "OFFERED", It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string _, int _, string _, OfferRevision offer, string _, CancellationToken _) =>
+                Updated(countered, "OFFERED", offer));
+
+        using var revised = await PostAsync(RevisionBody(2), Token(), path);
+        Assert.Equal(HttpStatusCode.OK, revised.StatusCode);
+        using var afterJson = await ReadJsonAsync(revised);
+        var after = afterJson.RootElement;
+        Assert.Equal("OFFERED", after.GetProperty("status").GetString());
+        Assert.Equal(3, after.GetProperty("currentOfferVersion").GetInt32());
+        var history = after.GetProperty("offers").EnumerateArray().ToArray();
+        Assert.Equal(3, history.Length);
+        Assert.Equal(beforeJson.RootElement.GetProperty("offers").EnumerateArray().Select(offer => offer.GetRawText()),
+            history.Take(2).Select(offer => offer.GetRawText()));
+        Assert.Equal(history[2].GetRawText(), after.GetProperty("currentOffer").GetRawText());
+        Assert.Equal("REQUESTER", history[2].GetProperty("proposedBy").GetString());
+        Assert.Equal(48.25m, history[2].GetProperty("ratePerHour").GetDecimal());
+        Assert.Equal("2030-07-11T19:00:00Z", after.GetProperty("expiresAtUtc").GetString());
+        Assert.Empty(_product.Requests);
+    }
+
+    [Fact]
+    public async Task Decline_ChangesStatusWithoutUpdatingHistoryOrCheckingAvailability()
+    {
+        var countered = Countered();
+        ExpectDetail(countered.Id, countered);
+        ExpectStatusChange(countered, "DECLINED");
+        using var before = await GetAsync($"{Route}/{countered.Id}", Token());
+        using var response = await PostAsync("""{"expectedOfferVersion":2,"expectedStatus":"COUNTERED"}""",
+            Token(), $"{Route}/{countered.Id}/decline");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var beforeJson = await ReadJsonAsync(before);
+        using var after = await ReadJsonAsync(response);
+        AssertStatusOnlyUpdate(beforeJson.RootElement, after.RootElement, "DECLINED");
+        Assert.Empty(_product.Requests);
+        _bookings.VerifyNoOtherCalls();
+        _repository.Verify(repo => repo.TryUpdateStatusAsync(countered.Id, 2, "COUNTERED", "DECLINED",
+            It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Theory]
+    [InlineData("decline", "bob", 2)]
+    [InlineData("decline", "bob", 1)]
+    [InlineData("revise", "bob", 1)]
+    [InlineData("cancel", "mallory", 1)]
+    public async Task Mutations_RejectNonRequesterWithoutWritingOrExposingLatestState(
+        string action, string caller, int version)
+    {
+        // The associated TaskMaster could decline OFFERED through the shared domain action.
+        var offered = Updated(Countered(), "OFFERED");
+        ExpectDetail(offered.Id, offered);
+        var body = action == "revise" ? RevisionBody(version) :
+            JsonSerializer.Serialize(new { expectedOfferVersion = version, expectedStatus = "OFFERED" });
+
+        using var response = await PostAsync(body, Token(subject: caller), $"{Route}/{offered.Id}/{action}");
+
+        await AssertErrorAsync(response, HttpStatusCode.Forbidden, "UnauthorizedParticipant");
+        VerifyReadsWithoutWrites(offered.Id);
+    }
+
+    [Theory]
+    [InlineData("revise", """{"expectedStatus":"COUNTERED"}""")]
+    [InlineData("revise", """{"expectedOfferVersion":2}""")]
+    [InlineData("decline", """{"expectedStatus":"COUNTERED"}""")]
+    [InlineData("decline", """{"expectedOfferVersion":2}""")]
+    [InlineData("cancel", """{"expectedStatus":"DRAFT"}""")]
+    [InlineData("cancel", """{"expectedOfferVersion":1}""")]
+    [InlineData("cancel", """{"expectedOfferVersion":"1","expectedStatus":"DRAFT"}""")]
+    [InlineData("decline", """{"expectedOfferVersion":0,"expectedStatus":"COUNTERED"}""")]
+    [InlineData("revise", """{"expectedOfferVersion":2,"expectedStatus":" "}""")]
+    public async Task Mutations_RequireBothWellFormedPreconditions(string action, string body)
+    {
+        if (action == "revise")
+            body = body[..^1] + "," + RevisionTerms;
+
+        using var response = await PostAsync(body, Token(), $"{Route}/65a000000000000000000002/{action}");
+
+        await AssertErrorAsync(response, HttpStatusCode.BadRequest, "ValidationFailed");
+        AssertNoLookupOrWrite();
+    }
+
+    [Theory]
+    [InlineData("revise")]
+    [InlineData("decline")]
+    [InlineData("cancel")]
+    public async Task Mutations_AuthenticateBeforeBinding(string action)
+    {
+        using var response = await PostAsync("{", null, $"{Route}/65a000000000000000000002/{action}");
+        await AssertErrorAsync(response, HttpStatusCode.Unauthorized, "Unauthenticated");
+        AssertNoLookupOrWrite();
+    }
+
+    [Theory]
+    [InlineData("OFFERED", false, "UnauthorizedParticipant", HttpStatusCode.Forbidden)]
+    [InlineData("DRAFT", false, "InvalidTransition", HttpStatusCode.Conflict)]
+    [InlineData("COUNTERED", true, "OfferExpired", HttpStatusCode.Conflict)]
+    public async Task Decline_MapsTypedStateErrorsWithoutExposingConflictState(
+        string status, bool expired, string code, HttpStatusCode expected)
+    {
+        var item = Updated(Countered(expired), status);
+        ExpectDetail(item.Id, item);
+        var body = JsonSerializer.Serialize(new { expectedOfferVersion = 2, expectedStatus = status });
+        using var response = await PostAsync(body, Token(), $"{Route}/{item.Id}/decline");
+        await AssertErrorAsync(response, expected, code);
+        VerifyReadsWithoutWrites(item.Id);
+    }
+
     public async Task DisposeAsync()
     {
         _client.Dispose();
@@ -345,9 +488,9 @@ public sealed class NegotiationHttpTests : IAsyncLifetime
         _productClient.Dispose();
     }
 
-    private async Task<HttpResponseMessage> PostAsync(string body, string? token)
+    private async Task<HttpResponseMessage> PostAsync(string body, string? token, string path = Route)
     {
-        using var request = new HttpRequestMessage(HttpMethod.Post, Route)
+        using var request = new HttpRequestMessage(HttpMethod.Post, path)
         {
             Content = new StringContent(body, Encoding.UTF8, "application/json")
         };
@@ -366,6 +509,85 @@ public sealed class NegotiationHttpTests : IAsyncLifetime
 
     private void ExpectDetail(string id, Negotiation? negotiation) =>
         _repository.Setup(repo => repo.GetByIdAsync(id, It.IsAny<CancellationToken>())).ReturnsAsync(negotiation);
+
+    private void ExpectStatusChange(Negotiation item, string status, Action<Negotiation>? onUpdate = null)
+    {
+        var updated = Updated(item, status);
+        _repository.Setup(repo => repo.TryUpdateStatusAsync(item.Id, item.CurrentOfferVersion, item.Status,
+                status, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() =>
+            {
+                onUpdate?.Invoke(updated);
+                return updated;
+            });
+    }
+
+    private void VerifyReadsWithoutWrites(string id)
+    {
+        _repository.Verify(repo => repo.GetByIdAsync(id, It.IsAny<CancellationToken>()), Times.AtLeastOnce);
+        AssertNoLookupOrWrite();
+    }
+
+    private static Negotiation Countered(bool expired = false)
+    {
+        var first = new OfferRevision
+        {
+            OfferId = "initial", Version = 1, ProposedBy = OfferRevision.ProposedByRequester,
+            SlotStart = Slot, DurationHours = 2, RatePerHour = 45.50m, Currency = "USD",
+            CreatedAt = Now.AddDays(-2), ExpiresAt = Now.AddDays(1)
+        };
+        var counter = first with
+        {
+            OfferId = "counter", Version = 2, ProposedBy = OfferRevision.ProposedByTaskMaster,
+            RatePerHour = 50m, CreatedAt = Now.AddDays(-1), ExpiresAt = Now.AddHours(expired ? -1 : 2)
+        };
+        return new Negotiation
+        {
+            RequesterUsername = "alice", TaskMasterUsername = "bob", TaskMasterId = "profile-1",
+            Status = "COUNTERED", ExpiresAt = counter.ExpiresAt, CreatedAt = first.CreatedAt,
+            UpdatedAt = counter.CreatedAt, CurrentOfferVersion = 2, CurrentOfferId = counter.OfferId,
+            Offers = new[] { first, counter }
+        };
+    }
+
+    private static Negotiation Updated(Negotiation item, string status, OfferRevision? next = null) =>
+        new()
+        {
+            Id = item.Id, RequesterUsername = item.RequesterUsername, TaskMasterUsername = item.TaskMasterUsername,
+            TaskMasterId = item.TaskMasterId, Status = status, CreatedAt = item.CreatedAt, UpdatedAt = Now,
+            CurrentOfferVersion = next?.Version ?? item.CurrentOfferVersion,
+            CurrentOfferId = next?.OfferId ?? item.CurrentOfferId, ExpiresAt = next?.ExpiresAt ?? item.ExpiresAt,
+            Offers = next is null ? item.Offers : item.Offers.Append(next).ToArray()
+        };
+
+    private const string RevisionTerms = """
+        "slotStartUtc":"2030-07-12T15:00:00Z","durationHours":2,"ratePerHour":48.25,
+        "currency":"USD","expiresAtUtc":"2030-07-11T19:00:00Z","message":"Revised rate."}
+        """;
+
+    private static string RevisionBody(int version) =>
+        $$"""{"expectedOfferVersion":{{version}},"expectedStatus":"COUNTERED",""" + RevisionTerms;
+
+    private static void AssertStatusOnlyUpdate(JsonElement before, JsonElement after, string status)
+    {
+        Assert.Equal(status, after.GetProperty("status").GetString());
+        foreach (var field in new[] { "currentOfferVersion", "currentOffer", "offers", "expiresAtUtc" })
+            Assert.Equal(before.GetProperty(field).GetRawText(), after.GetProperty(field).GetRawText());
+    }
+
+    private static async Task AssertStaleAsync(HttpResponseMessage response, int version, string status)
+    {
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        using var document = await ReadJsonAsync(response);
+        var error = document.RootElement;
+        Assert.Equal(new[] { "code", "currentOfferVersion", "currentStatus", "message" }, Names(error));
+        Assert.Equal("StaleWrite", error.GetProperty("code").GetString());
+        Assert.Equal(version, error.GetProperty("currentOfferVersion").GetInt32());
+        Assert.Equal(status, error.GetProperty("currentStatus").GetString());
+    }
+
+    private static async Task<JsonDocument> ReadJsonAsync(HttpResponseMessage response) =>
+        JsonDocument.Parse(await response.Content.ReadAsStringAsync());
 
     private void ExpectAvailability(params Booking[] occupied) =>
         _bookings.Setup(b => b.GetOccupiedBookingsAsync("profile-1", Slot, Slot.AddHours(2), It.IsAny<CancellationToken>()))
