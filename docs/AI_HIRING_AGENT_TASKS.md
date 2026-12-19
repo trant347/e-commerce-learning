@@ -359,12 +359,12 @@ only occupied bookings, never reserves, and direct-booking code is unchanged.
 transition and the main rejection paths. `NegotiationRepositoryMongoIntegrationTests`
 covers independent service instances racing to counter, accept versus cancel,
 and send versus expire, plus offer-six expiry with intact history. The calendar
-suite passed against MongoDB 6 (444 passed, 0 failed). Out of scope and still
-open: REST/UI (AH-07/AH-08), MCP tools and approval-bound send authorization
+suite passed against MongoDB 6 (444 passed, 0 failed). Outside AH-06: REST/UI
+(AH-07/AH-08), MCP tools and approval-bound send authorization
 (AH-09), scheduled expiration, event publishing (AH-10), and booking conversion
 (AH-21).
 
-### [ ] AH-07 - Add requester negotiation REST APIs
+### [x] AH-07 - Add requester negotiation REST APIs
 
 **Estimate:** 1 week  
 **Dependencies:** AH-06  
@@ -386,6 +386,13 @@ open: REST/UI (AH-07/AH-08), MCP tools and approval-bound send authorization
 - HTTP status codes distinguish validation, authorization, not-found, conflict,
   and infrastructure failures.
 - Controller tests cover all routes and authorization boundaries.
+
+**Completion evidence:** [Spec §18.1](AI_HIRING_AGENT_SPEC.md#181-requester-negotiation-rest-contract-ah-07)
+documents the six authenticated calendar routes behind the existing browser
+proxy. `NegotiationHttpTests` covers create → list/detail via `Location` →
+cancel → stale retry, countered revise and decline, both mutation
+preconditions, and requester-only ownership. The full calendar suite passed
+against disposable MongoDB 6 (506 passed, 0 failed, 0 skipped).
 
 ### [ ] AH-08 - Add TaskMaster negotiation APIs and UI
 
@@ -939,6 +946,47 @@ This track does not defer AH-09's typed arguments or mutation safeguards.
   compatibility rule.
 - No global coercion remains. A retained search rule does not apply to other
   product calls, calendar reads, or hiring mutations.
+
+---
+
+## Follow-up: Account deletion
+
+### [ ] AH-28 - Close open negotiations after participant account deletion
+
+- **Dependencies:** AH-06; coordinate with AH-21 on booking conversion.
+- **Primary service:** `calendar-service`; coordinate deletion confirmation with
+  `authorization-service`.
+
+**Scope**
+
+- Extend the existing [account-deletion cascade](USER_DELETION_SPEC.md). The
+  admin delete path publishes `USER_DELETED` on `user-events`; the cascade
+  already covers TaskMaster profiles, applications, and bookings, but not
+  negotiations. Because the event is published before the account delete,
+  require authoritative confirmation that deletion committed before closing
+  negotiations. Changing self-service account deletion is out of scope.
+- Close negotiations where the deleted account is either the requester or the
+  TaskMaster owner. Include every non-terminal state, including `AGREED` before
+  booking conversion. Leave already-terminal and unrelated records unchanged.
+- Make processing durable and idempotent. Guard closure with the current
+  status and offer version, re-evaluate after a lost write, and coordinate with
+  participant mutations, expiry, and AH-21 conversion so stale work cannot
+  reopen a closed negotiation or convert it to a booking.
+- Decide the terminal status and reason, and document a bounded retention and
+  anonymization policy for offer history before implementing. This task does
+  not authorize purging history or retaining personal information indefinitely.
+
+**Acceptance criteria**
+
+- Confirmed deletion of either participant closes matching open negotiations,
+  including unconverted `AGREED` records. Existing terminal and unrelated
+  records are unchanged.
+- A publish-before-delete event without confirmation, an upstream outage, or a
+  `502` does not close any record. Redelivery or a retry after partial
+  processing completes eligible closures without duplicate effects.
+- Tests cover races with revision, expiry, and booking conversion: stale writes
+  cannot reopen a closed negotiation, and a closure that wins cannot result in
+  a booking. The status/reason and history retention policy are documented.
 
 ---
 

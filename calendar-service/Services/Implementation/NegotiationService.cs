@@ -24,7 +24,7 @@ namespace calendar_service.Services.Implementation
             var now = timeProvider.GetUtcNow().UtcDateTime;
             var message = Validate(request, now);
 
-            var taskMaster = await taskMasters.GetByIdAsync(request.TaskMasterId, bearerToken, cancellationToken)
+            var taskMaster = await taskMasters.GetForNegotiationAsync(request.TaskMasterId, bearerToken, cancellationToken)
                 ?? throw new NegotiationDomainException(NegotiationError.NotFound, "TaskMaster could not be found.");
             var owner = taskMaster.OwnerUsername;
             if (string.IsNullOrWhiteSpace(owner))
@@ -270,6 +270,8 @@ namespace calendar_service.Services.Implementation
                 throw Invalid("Slot must be in the future.");
             if (durationHours < 1 || durationHours > Booking.MaxDurationHours)
                 throw Invalid($"Duration must be between 1 and {Booking.MaxDurationHours} hours.");
+            if (slotStartUtc > DateTime.MaxValue.AddHours(-durationHours))
+                throw Invalid("Slot end is out of range.");
             if (ratePerHour <= 0 || decimal.Round(ratePerHour, 2) != ratePerHour)
                 throw Invalid("Rate per hour must be positive with at most two decimal places.");
             if (currency is null || !SupportedCurrencies.Contains(currency))

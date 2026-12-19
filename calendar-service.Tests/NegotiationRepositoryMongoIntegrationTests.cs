@@ -159,9 +159,10 @@ namespace calendar_service.Tests
             var reversedRoles = InitialNegotiation(
                 requesterUsername: "bob", taskMasterUsername: "alice",
                 status: Negotiation.StatusAgreed, createdAtUtc: createdAt.AddHours(2));
+            var differentCase = InitialNegotiation(requesterUsername: "Alice", taskMasterUsername: "charlie");
             var unrelated = InitialNegotiation(requesterUsername: "other", taskMasterUsername: "other");
             await _database.GetCollection<Negotiation>("Negotiation").InsertManyAsync(
-                new[] { first, second, third, reversedRoles, unrelated });
+                new[] { first, second, third, reversedRoles, differentCase, unrelated });
 
             var outgoing = await Repository().ListForRequesterAsync("alice");
             var incoming = await Repository().ListForTaskMasterAsync("bob");
@@ -172,6 +173,9 @@ namespace calendar_service.Tests
                 Assert.Single(await Repository().ListForRequesterAsync("bob")).Id);
             Assert.Equal(reversedRoles.Id,
                 Assert.Single(await Repository().ListForTaskMasterAsync("alice")).Id);
+            Assert.Equal(differentCase.Id,
+                Assert.Single(await Repository().ListForRequesterAsync("Alice")).Id);
+            Assert.Empty(await Repository().ListForRequesterAsync("charlie"));
             Assert.Empty(await Repository().ListForRequesterAsync("unknown"));
             Assert.Empty(await Repository().ListForTaskMasterAsync("unknown"));
         }

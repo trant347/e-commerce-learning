@@ -930,6 +930,195 @@ The UI must not present a draft or pending tool call as completed.
 
 Keep browser-facing paths aligned across the React API module, Express BFF route, and downstream controller. The BFF already proxies the entire `/api/ai-assistant` prefix and preserves authorization, so both agent-run and approval resources belong under that existing prefix. Preserve the existing authentication storage keys used by frontend and E2E setup.
 
+### 18.1 Requester negotiation REST contract (AH-07)
+
+These are calendar-service routes under `/api/negotiations`. The browser uses
+`/calendar-service/api/negotiations`; the existing calendar proxy strips only
+`/calendar-service`. The plural resource has its own controller, separate from
+the existing `/api/booking` routes, and uses the same item/action pattern.
+
+| Method and calendar path | JSON request body | Success |
+|---|---|---|
+| `POST /api/negotiations` | `StartNegotiationRequest` | `201 Created` with a `NegotiationResponse` and a relative `Location` for its detail route. Creates an unsent `DRAFT` and requester offer version 1. |
+| `GET /api/negotiations` | None | `200 OK` with a `NegotiationResponse[]` (`[]` if empty), newest created first with descending ID as the tie-breaker. Includes all persisted statuses for this requester. |
+| `GET /api/negotiations/{id}` | None | `200 OK` with the requester's `NegotiationResponse`. |
+| `POST /api/negotiations/{id}/revise` | `ReviseNegotiationRequest` | `200 OK` with the updated `NegotiationResponse`; `COUNTERED` becomes `OFFERED` and appends the next offer version. |
+| `POST /api/negotiations/{id}/decline` | `NegotiationPrecondition` | `200 OK` with the updated `NegotiationResponse`; the requester declines a `COUNTERED` offer. Status becomes `DECLINED`; the offer version and history are unchanged. |
+| `POST /api/negotiations/{id}/cancel` | `NegotiationPrecondition` | `200 OK` with the updated `NegotiationResponse`; an unexpired non-terminal negotiation becomes `CANCELLED`. The offer version and history are unchanged. |
+
+Creation does not send an offer, notify the TaskMaster, or reserve the slot.
+Requester approval is authorization to send, not a TaskMaster's acceptance of
+an offer. AH-07 has no approval, send, acceptance, TaskMaster-action, expiration,
+or booking-conversion route. The controller delegates transitions to
+`INegotiationService` and does not reproduce the state machine in §9.2.
+
+#### Authentication and ownership
+
+Every route requires the existing user JWT in `Authorization: Bearer <token>`.
+Reject unauthenticated requests before validating the body. Use the authenticated
+JWT subject as the requester; never take identity from the body, query string,
+or another header. Do not accept delegated MCP tokens on these REST routes. For
+create, the service forwards the validated bearer for the product-service lookup;
+only product-service supplies the TaskMaster owner.
+
+List with `ListForRequesterAsync` for that subject, not a supplied username.
+On **every item route**, including writes, verify exact ordinal equality with
+the stored requester before returning a resource or invoking the action. The
+domain `GetAsync` allows either participant and is not sufficient by itself.
+Neither the TaskMaster nor an unrelated caller (including an administrator) can
+read or mutate the item through these routes. This guard also prevents calling
+the TaskMaster branch of the shared decline action or exposing a conflict
+to the TaskMaster.
+
+#### Request DTOs and validation
+
+All body properties are camelCase JSON. The HTTP DTOs are separate from
+persistence models and map to the service requests.
+
+| DTO | Fields |
+|---|---|
+| `StartNegotiationRequest` | `taskMasterId` (required nonblank string, no leading/trailing whitespace) and all offer terms below. |
+| `ReviseNegotiationRequest` | Both `NegotiationPrecondition` fields and the full replacement offer terms below. The record's TaskMaster and currency cannot change. |
+| `NegotiationPrecondition` | `expectedOfferVersion` (required positive integer) and `expectedStatus` (required nonblank string, copied exactly from the last read). |
+
+Offer terms use the following fields:
+
+| Field | Type and validation |
+|---|---|
+| `slotStartUtc` | Required ISO 8601 UTC timestamp with `Z`; strictly future and on the hour. |
+| `durationHours` | Required JSON integer, 1–24 hours. |
+| `ratePerHour` | Required JSON number representable as a decimal, positive with at most two decimal places of precision. |
+| `currency` | Required string, exactly `USD`. |
+| `expiresAtUtc` | Required ISO 8601 UTC timestamp with `Z`; strictly future and no later than `slotStartUtc`. |
+| `message` | Optional string or `null`; trim surrounding whitespace, treat blank as `null`, and reject more than 1,000 characters after trimming. |
+
+A missing profile owner or an attempt to negotiate with one's own profile
+(case-insensitive comparison) is invalid. Create and revise re-check occupied
+bookings (accepted, in progress, implemented, or completed); pending bookings
+and other negotiations do not occupy a slot. Neither action reserves anything.
+Decline and cancel do not re-check availability.
+
+Both preconditions are required on revise, decline, and cancel. Pass the
+client-supplied pair unchanged; the service checks and atomically matches both
+when writing. Do not substitute values from the ownership read. Status can
+change without a new offer version. At or after aggregate expiry an otherwise
+valid action fails with `OfferExpired`; a read returns the persisted status
+and does not expire the record. The six-offer history limit applies to revise,
+not to decline or cancel.
+
+#### Response DTOs
+
+`NegotiationResponse` contains `id` and `taskMasterId` (opaque strings),
+`status` (a state from §9.2), `currentOfferVersion` (integer), `currentOffer`
+(an `OfferResponse`), `expiresAtUtc`, `createdAtUtc`, `updatedAtUtc`, and
+`offers` (an `OfferResponse[]` ordered by ascending version). `currentOffer`
+matches the entry at `currentOfferVersion`. `expiresAtUtc` on the negotiation
+is authoritative for actionability; an offer's own expiration is historical
+and may differ after an approved send.
+
+`OfferResponse` contains `offerId` (string), `version` (integer), `proposedBy`
+(`REQUESTER` or `TASKMASTER`), the six offer-term fields above (including
+nullable `message`), and `createdAtUtc`. All response timestamps are UTC with
+`Z`. Return all immutable revisions, including version 1, without rewriting
+or pruning their terms or timestamps.
+
+#### HTTP errors
+
+Use calendar's thin-controller error-mapping pattern, but map only known
+negotiation errors, not every `InvalidOperationException`. REST errors
+produced by this API carry `code` (stable string) and `message` (safe
+human-readable string). Do not expose resource details on `401`, `403`, or `404`.
+
+| HTTP | `code` | Meaning |
+|---|---|---|
+| `400 Bad Request` | `ValidationFailed` | Malformed JSON or wrong field types, missing required terms or either precondition, invalid terms, missing profile owner, or self-negotiation. |
+| `401 Unauthorized` | `Unauthenticated` | Missing, invalid, or expired user bearer token, or no usable authenticated subject. |
+| `403 Forbidden` | `UnauthorizedParticipant` | Authenticated caller is not this item's requester, or the action is reserved for the other actor in the current state (e.g. declining an `OFFERED` offer). |
+| `404 Not Found` | `NotFound` | No negotiation matches the identifier, or product-service definitively reports that the requested TaskMaster does not exist. |
+| `409 Conflict` | `StaleWrite`, `InvalidTransition`, `OfferExpired`, `SlotUnavailable`, `OfferLimitReached` | Precondition mismatch or lost conditional write, action not permitted in that state, offer expired, slot occupied, or revision cap reached, respectively. |
+| `500 Internal Server Error` | `InternalError` | Unexpected server fault or broken invariant. |
+| `502 Bad Gateway` | `DependencyFailure` | Unexpected response or unusable payload from product-service. |
+| `503 Service Unavailable` | `DependencyUnavailable` | A required service or data store is temporarily unavailable, including transport failure or timeout. |
+
+Only `StaleWrite` adds `currentOfferVersion` and `currentStatus` to the error
+body, and only for the authorized requester. These are the latest values
+observed by the service; reload detail for current terms before retrying.
+Draft creation uses a negotiation-specific TaskMaster lookup that distinguishes
+a confirmed `404` from an upstream failure. The direct-booking lookup keeps
+its existing behavior.
+
+#### Examples
+
+Browser request (assuming the dates are still in the future and the slot is
+available): `POST /calendar-service/api/negotiations`.
+
+```json
+{
+  "taskMasterId": "65a000000000000000000001",
+  "slotStartUtc": "2030-07-12T15:00:00Z",
+  "durationHours": 2,
+  "ratePerHour": 45.50,
+  "currency": "USD",
+  "expiresAtUtc": "2030-07-11T19:00:00Z",
+  "message": "Please bring a ladder."
+}
+```
+
+`201 Created`, `Location: negotiations/65a000000000000000000002` (resolves
+under the same browser or service prefix as the request):
+
+```json
+{
+  "id": "65a000000000000000000002",
+  "taskMasterId": "65a000000000000000000001",
+  "status": "DRAFT",
+  "currentOfferVersion": 1,
+  "currentOffer": {
+    "offerId": "a39849e3-1d9e-4ad0-8275-172c15ca7e84",
+    "version": 1,
+    "proposedBy": "REQUESTER",
+    "slotStartUtc": "2030-07-12T15:00:00Z",
+    "durationHours": 2,
+    "ratePerHour": 45.50,
+    "currency": "USD",
+    "message": "Please bring a ladder.",
+    "createdAtUtc": "2030-07-10T10:00:00Z",
+    "expiresAtUtc": "2030-07-11T19:00:00Z"
+  },
+  "expiresAtUtc": "2030-07-11T19:00:00Z",
+  "createdAtUtc": "2030-07-10T10:00:00Z",
+  "updatedAtUtc": "2030-07-10T10:00:00Z",
+  "offers": [
+    {
+      "offerId": "a39849e3-1d9e-4ad0-8275-172c15ca7e84",
+      "version": 1,
+      "proposedBy": "REQUESTER",
+      "slotStartUtc": "2030-07-12T15:00:00Z",
+      "durationHours": 2,
+      "ratePerHour": 45.50,
+      "currency": "USD",
+      "message": "Please bring a ladder.",
+      "createdAtUtc": "2030-07-10T10:00:00Z",
+      "expiresAtUtc": "2030-07-11T19:00:00Z"
+    }
+  ]
+}
+```
+
+If another request already cancelled this draft,
+`POST /calendar-service/api/negotiations/65a000000000000000000002/cancel`
+with `{"expectedOfferVersion":1,"expectedStatus":"DRAFT"}` returns `409 Conflict`,
+even though the version has not advanced:
+
+```json
+{
+  "code": "StaleWrite",
+  "message": "The negotiation no longer has the expected offer version and status.",
+  "currentOfferVersion": 1,
+  "currentStatus": "CANCELLED"
+}
+```
+
 ---
 
 ## 19. Observability and Audit
@@ -1026,9 +1215,10 @@ Run browser scenarios with the repository's single-worker Playwright setup again
 AH-06 is complete at the calendar-service domain and service level: negotiation
 state transitions, participant authorization, expected version/status
 concurrency, availability re-checks without reservation, and system-only
-expiry, with Mongo-backed race coverage. Not yet built for this phase: REST/UI
-endpoints, MCP tools with approval-bound authorization, a scheduled expiration
-job, Kafka negotiation events, and booking conversion.
+expiry, with Mongo-backed race coverage. AH-07 implements the requester REST
+routes in §18.1. Not yet built for this phase: TaskMaster REST/UI, MCP tools
+with approval-bound authorization, a scheduled expiration job, Kafka
+negotiation events, and booking conversion.
 
 ### Phase 3 - Durable agent
 
