@@ -19,7 +19,7 @@ using Xunit;
 
 namespace calendar_service.Tests;
 
-public sealed class NegotiationCreateHttpTests : IAsyncLifetime
+public sealed class NegotiationHttpTests : IAsyncLifetime
 {
     private const string Route = "/api/negotiations";
     private const string SigningKey = "calendar-negotiation-test-signing-key";
@@ -212,6 +212,132 @@ public sealed class NegotiationCreateHttpTests : IAsyncLifetime
         Assert.DoesNotContain("private persistence detail", await response.Content.ReadAsStringAsync());
     }
 
+    [Fact]
+    public async Task Detail_FollowsCreateLocationWithoutLookingUpTheProfileAgain()
+    {
+        Negotiation? stored = null;
+        _repository.Setup(repo => repo.CreateAsync(It.IsAny<Negotiation>(), It.IsAny<CancellationToken>()))
+            .Callback<Negotiation, CancellationToken>((draft, _) => stored = draft)
+            .Returns(Task.CompletedTask);
+        ExpectAvailability();
+        using var created = await PostAsync(ValidBody, Token());
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        Assert.NotNull(stored);
+        ExpectDetail(stored.Id, stored);
+
+        var target = new Uri(new Uri(_client.BaseAddress!, Route), created.Headers.Location!);
+        using var detail = await GetAsync(target.AbsolutePath, Token());
+
+        Assert.Equal(HttpStatusCode.OK, detail.StatusCode);
+        Assert.Equal(await created.Content.ReadAsStringAsync(), await detail.Content.ReadAsStringAsync());
+        Assert.Single(_product.Requests);
+    }
+
+    [Fact]
+    public async Task Detail_ReturnsPersistedStatusAndAllOfferVersionsEvenWhenPastExpiry()
+    {
+        var first = new OfferRevision
+        {
+            OfferId = "initial", Version = 1, ProposedBy = OfferRevision.ProposedByRequester,
+            SlotStart = Slot, DurationHours = 2, RatePerHour = 45.50m, Currency = "USD",
+            CreatedAt = Now.AddDays(-2), ExpiresAt = Now.AddDays(-1)
+        };
+        var counter = first with
+        {
+            OfferId = "counter", Version = 2, ProposedBy = OfferRevision.ProposedByTaskMaster,
+            RatePerHour = 50m, CreatedAt = Now.AddDays(-1), ExpiresAt = Now.AddHours(-2)
+        };
+        var draft = new Negotiation
+        {
+            RequesterUsername = "alice", TaskMasterUsername = "bob", TaskMasterId = "profile-1",
+            Status = Negotiation.StatusCountered, ExpiresAt = counter.ExpiresAt,
+            CreatedAt = first.CreatedAt, UpdatedAt = counter.CreatedAt,
+            CurrentOfferVersion = 2, CurrentOfferId = counter.OfferId, Offers = new[] { first, counter }
+        };
+        ExpectDetail(draft.Id, draft);
+
+        using var response = await GetAsync($"{Route}/{draft.Id}", Token());
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var result = document.RootElement;
+        Assert.Equal("COUNTERED", result.GetProperty("status").GetString());
+        Assert.Equal(2, result.GetProperty("currentOfferVersion").GetInt32());
+        Assert.Equal("2030-07-10T08:00:00Z", result.GetProperty("expiresAtUtc").GetString());
+        var history = result.GetProperty("offers").EnumerateArray().ToArray();
+        Assert.Equal(new[] { "initial", "counter" }, history.Select(o => o.GetProperty("offerId").GetString()));
+        Assert.Equal(45.50m, history[0].GetProperty("ratePerHour").GetDecimal());
+        Assert.Equal("2030-07-09T10:00:00Z", history[0].GetProperty("expiresAtUtc").GetString());
+        Assert.Equal(50m, history[1].GetProperty("ratePerHour").GetDecimal());
+        Assert.Equal(history[1].GetRawText(), result.GetProperty("currentOffer").GetRawText());
+        Assert.Empty(_product.Requests);
+        _repository.Verify(repo => repo.GetByIdAsync(draft.Id, It.IsAny<CancellationToken>()), Times.Once);
+        _repository.VerifyNoOtherCalls();
+        _bookings.VerifyNoOtherCalls();
+    }
+
+    [Theory]
+    [InlineData(Route)]
+    [InlineData(Route + "/65a000000000000000000002")]
+    public async Task Read_RejectsUnauthenticatedCallerBeforeStorageAccess(string path)
+    {
+        using var response = await GetAsync(path, token: null);
+        await AssertErrorAsync(response, HttpStatusCode.Unauthorized, "Unauthenticated");
+        AssertNoLookupOrWrite();
+    }
+
+    [Theory]
+    [InlineData("bob", false)]
+    [InlineData("Alice", false)]
+    [InlineData("admin", true)]
+    public async Task Detail_RejectsNonRequesterWithoutDetails(string subject, bool admin)
+    {
+        var draft = new Negotiation { RequesterUsername = "alice", TaskMasterUsername = "bob" };
+        ExpectDetail(draft.Id, draft);
+
+        using var response = await GetAsync($"{Route}/{draft.Id}", Token(subject: subject, admin: admin));
+
+        await AssertErrorAsync(response, HttpStatusCode.Forbidden, "UnauthorizedParticipant");
+        Assert.Empty(_product.Requests);
+    }
+
+    [Fact]
+    public async Task Detail_ReturnsNotFoundForMissingNegotiation()
+    {
+        const string id = "65a000000000000000000002";
+        ExpectDetail(id, null);
+        using var response = await GetAsync($"{Route}/{id}", Token());
+        await AssertErrorAsync(response, HttpStatusCode.NotFound, "NotFound");
+        Assert.Empty(_product.Requests);
+    }
+
+    [Fact]
+    public async Task List_UsesBearerRequesterAndReturnsEmptyForTaskMasterWithoutOwnedItems()
+    {
+        var offer = new OfferRevision { OfferId = "initial", Version = 1 };
+        var draft = new Negotiation
+        {
+            RequesterUsername = "alice", TaskMasterUsername = "bob", TaskMasterId = "profile-1",
+            CurrentOfferVersion = 1, CurrentOfferId = offer.OfferId, Offers = new[] { offer }
+        };
+        _repository.Setup(repo => repo.ListForRequesterAsync("alice", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<Negotiation> { draft });
+        _repository.Setup(repo => repo.ListForRequesterAsync("bob", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<Negotiation>());
+
+        using var owned = await GetAsync($"{Route}?requesterUsername=bob", Token());
+        using var incomingOnly = await GetAsync($"{Route}?requesterUsername=alice", Token(subject: "bob"));
+
+        Assert.Equal(HttpStatusCode.OK, owned.StatusCode);
+        using var document = JsonDocument.Parse(await owned.Content.ReadAsStringAsync());
+        var item = Assert.Single(document.RootElement.EnumerateArray());
+        Assert.Equal(draft.Id, item.GetProperty("id").GetString());
+        Assert.Equal("initial", item.GetProperty("currentOffer").GetProperty("offerId").GetString());
+        Assert.Equal(HttpStatusCode.OK, incomingOnly.StatusCode);
+        Assert.Equal("[]", await incomingOnly.Content.ReadAsStringAsync());
+        Assert.Empty(_product.Requests);
+    }
+
     public async Task DisposeAsync()
     {
         _client.Dispose();
@@ -229,6 +355,17 @@ public sealed class NegotiationCreateHttpTests : IAsyncLifetime
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         return await _client.SendAsync(request);
     }
+
+    private async Task<HttpResponseMessage> GetAsync(string path, string? token)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, path);
+        if (token is not null)
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        return await _client.SendAsync(request);
+    }
+
+    private void ExpectDetail(string id, Negotiation? negotiation) =>
+        _repository.Setup(repo => repo.GetByIdAsync(id, It.IsAny<CancellationToken>())).ReturnsAsync(negotiation);
 
     private void ExpectAvailability(params Booking[] occupied) =>
         _bookings.Setup(b => b.GetOccupiedBookingsAsync("profile-1", Slot, Slot.AddHours(2), It.IsAny<CancellationToken>()))
@@ -253,12 +390,18 @@ public sealed class NegotiationCreateHttpTests : IAsyncLifetime
     private static string[] Names(JsonElement value) =>
         value.EnumerateObject().Select(property => property.Name).Order(StringComparer.Ordinal).ToArray();
 
-    private static string Token(string subject = "alice", string signingKey = SigningKey, DateTimeOffset? expiration = null)
+    private static string Token(string subject = "alice", string signingKey = SigningKey,
+        DateTimeOffset? expiration = null, bool admin = false)
     {
         static string Encode(byte[] bytes) => Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
         var header = Encode("""{"alg":"HS256","typ":"JWT"}"""u8.ToArray());
         var payload = Encode(JsonSerializer.SerializeToUtf8Bytes(
-            new { sub = subject, exp = (expiration ?? DateTimeOffset.UtcNow.AddMinutes(5)).ToUnixTimeSeconds() }));
+            new
+            {
+                sub = subject,
+                exp = (expiration ?? DateTimeOffset.UtcNow.AddMinutes(5)).ToUnixTimeSeconds(),
+                authorities = admin ? new[] { "ROLE_ADMIN" } : Array.Empty<string>()
+            }));
         var unsigned = $"{header}.{payload}";
         return $"{unsigned}.{Encode(HMACSHA256.HashData(Encoding.UTF8.GetBytes(signingKey), Encoding.UTF8.GetBytes(unsigned)))}";
     }

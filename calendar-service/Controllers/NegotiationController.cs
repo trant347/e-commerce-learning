@@ -1,5 +1,6 @@
 using calendar_service.Contracts;
 using calendar_service.Filters;
+using calendar_service.Services;
 using calendar_service.Services.Contracts;
 using Microsoft.AspNetCore.Mvc;
 
@@ -23,5 +24,24 @@ public sealed class NegotiationController(INegotiationService negotiations) : Co
         // A relative Location resolves correctly through the calendar proxy without rewriting.
         var location = Request.Path.Value?.EndsWith('/') == true ? draft.Id : $"negotiations/{draft.Id}";
         return Created(location, NegotiationResponse.From(draft));
+    }
+
+    [HttpGet]
+    public async Task<ActionResult<NegotiationResponse[]>> List(CancellationToken cancellationToken)
+    {
+        var owned = await negotiations.ListForRequesterAsync(User.Identity?.Name, cancellationToken);
+        return Ok(owned.Select(NegotiationResponse.From).ToArray());
+    }
+
+    [HttpGet("{id}")]
+    public async Task<ActionResult<NegotiationResponse>> Get(string id, CancellationToken cancellationToken)
+    {
+        var requester = User.Identity?.Name;
+        var negotiation = await negotiations.GetAsync(id, requester, cancellationToken);
+        if (!string.Equals(negotiation.RequesterUsername, requester, StringComparison.Ordinal))
+            throw new NegotiationDomainException(NegotiationError.UnauthorizedParticipant,
+                "The caller is not authorized for this negotiation.");
+
+        return Ok(NegotiationResponse.From(negotiation));
     }
 }
