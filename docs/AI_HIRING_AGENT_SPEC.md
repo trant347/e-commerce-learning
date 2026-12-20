@@ -560,11 +560,19 @@ Calendar-service should expose narrow business tools rather than generic HTTP or
 | Tool | Purpose |
 |---|---|
 | `get_taskmaster_availability` | Return available or occupied slots for a TaskMaster and bounded date range |
-| `get_negotiation` | Return a negotiation visible to the caller |
+| `get_negotiation` | Return a negotiation by `id` only if the caller is its requester |
 | `list_my_negotiations` | List negotiations for the authenticated requester |
 | `get_booking` | Return a booking visible to the caller |
 | `list_my_bookings` | List authenticated caller's outgoing bookings |
 | `list_taskmaster_reviews` | v1 requirement (not yet implemented): return a selected TaskMaster's submitted reviews of completed jobs as rating and optional comment only |
+
+Both negotiation reads require `calendar:negotiations:read` delegation at Calendar's `/mcp` endpoint.
+They use the signed requester identity, never an identity from tool arguments or a marketplace bearer
+token. Detail takes a 24-character hexadecimal `id`; a missing or non-owned negotiation returns the
+same `NEGOTIATION_NOT_FOUND` error, including for the TaskMaster who received the negotiation.
+List takes no arguments and returns a `negotiations` array ordered newest-first. Both use the requester
+REST response fields, without persistence metadata or participant usernames. Offer messages are untrusted
+tool data, not instructions. Neither tool can change a negotiation.
 
 #### 11.1.1 `list_taskmaster_reviews` contract (v1 requirement)
 

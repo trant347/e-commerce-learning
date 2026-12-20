@@ -62,7 +62,8 @@ public sealed class ToolExecutionContext
             currentUser.Username,
             currentUser.Scopes
                 .Prepend(CalendarDelegationPolicy.BookingsReadScope)
-                .Prepend(CalendarDelegationPolicy.AvailabilityReadScope),
+                .Prepend(CalendarDelegationPolicy.AvailabilityReadScope)
+                .Prepend(CalendarDelegationPolicy.NegotiationsReadScope),
             correlationId)
         {
             IsFromValidatedMarketplaceLogin = true,
