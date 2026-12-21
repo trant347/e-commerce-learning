@@ -3,7 +3,7 @@ using ai_assistant_service.Services.Tools;
 using ModelContextProtocol.Client;
 using Microsoft.Extensions.Options;
 using ai_assistant_service.Configuration;
-using ai_assistant_service.Services.Contracts;
+using System.Text.Json;
 
 namespace ai_assistant_service.Services.Mcp;
 
@@ -227,10 +227,11 @@ public sealed class McpToolDiscoveryService : BackgroundService
 
             foreach (var mcpTool in tools)
             {
-                var remoteTool = new McpRemoteTool(mcpTool, GetMcpExecutor(server, mcpTool));
-                if (string.Equals(remoteTool.Name, McpCategoryEnumRefresher.SearchToolName, StringComparison.OrdinalIgnoreCase))
+                var remoteTool = CreateRemoteTool(server, mcpTool);
+                if (remoteTool is IParameterEnumConstrainable searchTool
+                    && string.Equals(remoteTool.Name, McpCategoryEnumRefresher.SearchToolName, StringComparison.OrdinalIgnoreCase))
                 {
-                    await _categoryRefresher.ApplyKnownCategoriesAsync(remoteTool, stoppingToken);
+                    await _categoryRefresher.ApplyKnownCategoriesAsync(searchTool, stoppingToken);
                 }
                 _toolRegistry.Register(remoteTool);
                 _logger.LogInformation(
@@ -265,10 +266,11 @@ public sealed class McpToolDiscoveryService : BackgroundService
         }
     }
 
-    private IMcpExecutor GetMcpExecutor(McpServerConfig server, McpClientTool tool) =>
+    private IToolDefinitionMetadata CreateRemoteTool(McpServerConfig server, McpClientTool tool) =>
         IsCalendarServer(server)
-            ? new CalendarMcpExecutor(_calendarTokenIssuer, server)
-            : new ProductMcpExecutor(tool);
+            ? new McpRemoteTool<JsonElement>(tool, new CalendarMcpExecutor(_calendarTokenIssuer, server),
+                CalendarMcpArguments.ValidateRead)
+            : new McpRemoteTool<string>(tool, new ProductMcpExecutor(tool));
 
     private static bool IsCalendarServer(McpServerConfig server) =>
         string.Equals(server.Name, "calendar-service", StringComparison.OrdinalIgnoreCase);

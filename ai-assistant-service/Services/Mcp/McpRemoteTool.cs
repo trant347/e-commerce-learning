@@ -7,22 +7,27 @@ using System.Text.Json;
 namespace ai_assistant_service.Services.Mcp;
 
 /// <summary>
-/// Wraps a remote MCP tool as a local <see cref="IToolDefinition"/>.
+/// Wraps a remote MCP tool as a local <see cref="IToolDefinition{TArgument}"/>.
 /// The tool metadata (name, description, schema) comes from the remote MCP server;
-/// execution is forwarded via the server's <see cref="IMcpExecutor"/>.
+/// execution is forwarded via the server's <see cref="IMcpExecutor{TArgument}"/>.
 /// </summary>
-public sealed class McpRemoteTool : IToolDefinition, IParameterEnumConstrainable
+public sealed class McpRemoteTool<TArgument> : IToolDefinition<TArgument>, IParameterEnumConstrainable
 {
     private readonly McpClientTool _mcpTool;
     private readonly object _schemaLock = new();
     private volatile object _parametersSchema;
     private readonly Dictionary<string, Dictionary<string, object>> _propertyOverrides = new();
-    private readonly IMcpExecutor _executor;
+    private readonly IMcpExecutor<TArgument> _executor;
+    private readonly Func<IReadOnlyDictionary<string, TArgument>, IReadOnlyDictionary<string, TArgument>>? _bindArguments;
 
-    public McpRemoteTool(McpClientTool mcpTool, IMcpExecutor executor)
+    public McpRemoteTool(
+        McpClientTool mcpTool,
+        IMcpExecutor<TArgument> executor,
+        Func<IReadOnlyDictionary<string, TArgument>, IReadOnlyDictionary<string, TArgument>>? bindArguments = null)
     {
         _mcpTool = mcpTool;
         _executor = executor;
+        _bindArguments = bindArguments;
 
         // Normalize the MCP JSON Schema into the simple format Ollama expects.
         // MCP/Spring AI schemas may include $schema, additionalProperties, etc.
@@ -62,12 +67,12 @@ public sealed class McpRemoteTool : IToolDefinition, IParameterEnumConstrainable
 
     public async Task<string> ExecuteAsync(
         ToolExecutionContext executionContext,
-        IReadOnlyDictionary<string, string> arguments,
+        IReadOnlyDictionary<string, TArgument> arguments,
         CancellationToken cancellationToken)
     {
         var result = await _executor.ExecuteMcpToolAsync(
             toolName: _mcpTool.Name,
-            arguments: arguments,
+            arguments: _bindArguments is null ? arguments : _bindArguments(arguments),
             executionContext: executionContext,
             cancellationToken: cancellationToken);
 

@@ -92,7 +92,7 @@ public sealed class McpCategoryEnumRefresher
     public async Task<CategoryRefreshResult> RefreshAsync(CancellationToken cancellationToken)
     {
         var searchTool = _toolRegistry.Get(SearchToolName) as IParameterEnumConstrainable;
-        var catalogTool = _toolRegistry.Get(ActiveCatalogToolName);
+        var catalogTool = _toolRegistry.Get(ActiveCatalogToolName) as IToolDefinition<string>;
         if (searchTool is null || catalogTool is null)
         {
             _logger.LogDebug(

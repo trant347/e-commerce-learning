@@ -8,11 +8,12 @@ using ModelContextProtocol.Protocol;
 
 namespace ai_assistant_service.Services.Mcp;
 
-public sealed class CalendarMcpExecutor(CalendarDelegationTokenIssuer tokenIssuer, McpServerConfig server) : IMcpExecutor
+public sealed class CalendarMcpExecutor(CalendarDelegationTokenIssuer tokenIssuer, McpServerConfig server)
+    : IMcpExecutor<JsonElement>
 {
     public async Task<CallToolResult> ExecuteMcpToolAsync(
         string toolName,
-        IReadOnlyDictionary<string, string> arguments,
+        IReadOnlyDictionary<string, JsonElement> arguments,
         ToolExecutionContext executionContext,
         CancellationToken cancellationToken)
     {
