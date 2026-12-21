@@ -186,7 +186,7 @@ public sealed class AiAssistantService : IAiAssistantService
 
     /// <summary>Returns only schema-declared argument keys so model-invented keys are never logged.</summary>
     private static IEnumerable<string> DeclaredArgumentKeys(
-        IToolDefinition? tool,
+        IToolDefinitionMetadata? tool,
         IReadOnlyDictionary<string, JsonElement> arguments)
     {
         var properties = SchemaProperties(tool);
@@ -196,7 +196,7 @@ public sealed class AiAssistantService : IAiAssistantService
     }
 
     private static string? ModelSearchCategory(
-        IToolDefinition? tool,
+        IToolDefinitionMetadata? tool,
         IReadOnlyDictionary<string, JsonElement> arguments,
         CategoryCatalogSnapshot? catalog)
     {
@@ -235,7 +235,7 @@ public sealed class AiAssistantService : IAiAssistantService
             ?? ChatRequestSummary.UnrecognizedCategory;
     }
 
-    private static JsonElement? SchemaProperties(IToolDefinition? tool)
+    private static JsonElement? SchemaProperties(IToolDefinitionMetadata? tool)
     {
         if (tool is null)
             return null;
