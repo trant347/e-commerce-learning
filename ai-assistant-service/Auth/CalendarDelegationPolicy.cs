@@ -8,6 +8,7 @@ internal static class CalendarDelegationPolicy
     internal const string BookingsAdminReadScope = "calendar:bookings:read:admin";
     internal const string AvailabilityReadScope = "calendar:availability:read";
     internal const string NegotiationsReadScope = "calendar:negotiations:read";
+    internal const string CancelNegotiationTool = "cancel_negotiation";
 
     internal static string? RequiredScope(string toolName) =>
         toolName switch

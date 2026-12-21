@@ -430,6 +430,16 @@ the current status, and did not retry the action.
 
 ### [ ] AH-09 - Expose negotiation MCP tools
 
+The approved cancellation handler is exercised through an isolated calendar MCP
+fixture, not registered in the production calendar server or assistant tool
+catalog. It requires cancel-scoped calendar delegation with a stable action ID
+and a separate signed `Calendar-Action-Approval` assertion from a distinct
+issuer/key. The approval binds the actor, action ID, `cancel_negotiation`, the
+canonical negotiation ID, the expected offer version and status, and expiration.
+No application endpoint or ordinary chat execution can issue that approval or
+dispatch cancellation. Production issuance, registration, and dispatch depend
+on AH-16.
+
 **Estimate:** 1-2 weeks  
 **Dependencies:** AH-02, AH-03, AH-06  
 **Primary services:** `calendar-service`, `ai-assistant-service`
