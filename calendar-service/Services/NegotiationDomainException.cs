@@ -9,7 +9,9 @@ namespace calendar_service.Services
         SlotUnavailable,
         OfferLimitReached,
         OfferExpired,
-        NotFound
+        NotFound,
+        ActionIdReused,
+        ApprovalExpired
     }
 
     public sealed class NegotiationDomainException : InvalidOperationException
