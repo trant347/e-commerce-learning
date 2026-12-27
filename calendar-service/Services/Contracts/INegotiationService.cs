@@ -1,3 +1,4 @@
+using calendar_service.Auth;
 using calendar_service.Model;
 
 namespace calendar_service.Services.Contracts
@@ -65,6 +66,9 @@ namespace calendar_service.Services.Contracts
         Task<Negotiation> CancelAsync(
             string id, string? callerUsername, int expectedOfferVersion, string expectedStatus,
             CancellationToken cancellationToken = default);
+
+        Task<NegotiationActionResult> CancelApprovedAsync(
+            ApprovedCancellation approval, CancellationToken cancellationToken);
 
         /// <summary>
         /// System-only: marks an open negotiation EXPIRED if it is still at the expected version and status

@@ -27,10 +27,16 @@ namespace calendar_service.Services.DAO
         };
 
         private readonly IMongoCollection<Negotiation> _collection;
+        private readonly IMongoCollection<Negotiation> _actionCollection;
+        private const string ReceiptKeyPath = "ActionReceipts.Key";
 
         public NegotiationRepository(IMongoDBService database)
         {
             _collection = database.GetCollection<Negotiation>("Negotiation");
+            _actionCollection = _collection
+                .WithReadPreference(ReadPreference.Primary)
+                .WithReadConcern(ReadConcern.Majority)
+                .WithWriteConcern(WriteConcern.WMajority.With(journal: true));
             EnsureIndexes();
         }
 
@@ -50,7 +56,13 @@ namespace calendar_service.Services.DAO
                 new CreateIndexModel<Negotiation>(
                     keys.Ascending(n => n.Status)
                         .Ascending(n => n.ExpiresAt).Ascending(n => n.Id),
-                    new CreateIndexOptions { Name = "status_expiresat" })
+                    new CreateIndexOptions { Name = "status_expiresat" }),
+                new CreateIndexModel<Negotiation>(
+                    keys.Ascending(ReceiptKeyPath),
+                    new CreateIndexOptions
+                    {
+                        Name = "action_receipt_key_unique", Sparse = true, Unique = true, Collation = Collation.Simple
+                    })
             });
         }
 
@@ -89,6 +101,69 @@ namespace calendar_service.Services.DAO
             var match = VisibleForTaskMaster(taskMasterUsername) & Builders<Negotiation>.Filter.Eq(n => n.Id, id);
             return await _collection.Find(match, new FindOptions { Collation = Collation.Simple })
                 .FirstOrDefaultAsync(cancellationToken);
+        }
+
+        public async Task<Negotiation?> GetRequesterNegotiationForActionAsync(
+            string id, string actor, CancellationToken cancellationToken) =>
+            await _actionCollection.Find(n => n.Id == id && n.RequesterUsername == actor,
+                    new FindOptions { Collation = Collation.Simple })
+                .FirstOrDefaultAsync(cancellationToken);
+
+        public async Task<NegotiationActionReceipt?> GetActionReceiptAsync(string key, CancellationToken cancellationToken)
+        {
+            var receipts = await _actionCollection.Find(Builders<Negotiation>.Filter.Eq(ReceiptKeyPath, key),
+                    new FindOptions { Collation = Collation.Simple })
+                .Project(n => n.ActionReceipts)
+                .FirstOrDefaultAsync(cancellationToken);
+            return receipts?.Single(receipt => receipt.Key == key);
+        }
+
+        public async Task<NegotiationActionReceipt?> TryCommitApprovedStatusAsync(
+            string actor, int expectedOfferVersion, string expectedStatus, DateTime approvalExpiresAtUtc,
+            NegotiationActionReceipt receipt, CancellationToken cancellationToken)
+        {
+            var result = receipt.Result;
+            var filter = Builders<Negotiation>.Filter;
+            var match = filter.Eq(n => n.Id, result.NegotiationId)
+                & filter.Eq(n => n.RequesterUsername, actor)
+                & filter.Eq(n => n.CurrentOfferVersion, expectedOfferVersion)
+                & filter.Eq(n => n.Status, expectedStatus)
+                & filter.Ne(ReceiptKeyPath, receipt.Key)
+                & new BsonDocument("$expr", new BsonDocument("$and", new BsonArray
+                {
+                    new BsonDocument("$gt", new BsonArray { "$ExpiresAt", "$$NOW" }),
+                    new BsonDocument("$gt", new BsonArray { approvalExpiresAtUtc, "$$NOW" })
+                }));
+            var update = Builders<Negotiation>.Update
+                .Set(n => n.Status, result.Status)
+                .Set(n => n.UpdatedAt, result.UpdatedAtUtc)
+                .Push(n => n.ActionReceipts, receipt);
+
+            try
+            {
+                var write = await _actionCollection.UpdateOneAsync(
+                    match, update, new UpdateOptions { Collation = Collation.Simple }, cancellationToken);
+                if (write.MatchedCount == 1)
+                    return receipt;
+            }
+            catch (MongoWriteException ex) when (ex.WriteError?.Category == ServerErrorCategory.DuplicateKey
+                || ex.WriteConcernError is not null)
+            {
+                var committed = await GetActionReceiptAsync(receipt.Key, cancellationToken);
+                if (committed is not null)
+                    return committed;
+                throw;
+            }
+            catch (MongoException ex) when (ex is MongoConnectionException or MongoWriteConcernException
+                || ex.HasErrorLabel("RetryableWriteError"))
+            {
+                var committed = await GetActionReceiptAsync(receipt.Key, cancellationToken);
+                if (committed is not null)
+                    return committed;
+                throw;
+            }
+
+            return await GetActionReceiptAsync(receipt.Key, cancellationToken);
         }
 
         public async Task<Negotiation?> TryAppendOfferAsync(

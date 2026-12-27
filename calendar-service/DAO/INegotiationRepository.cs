@@ -9,6 +9,13 @@ namespace calendar_service.Services.DAO
         Task<Negotiation?> GetForTaskMasterAsync(
             string id, string taskMasterUsername, CancellationToken cancellationToken = default);
 
+        Task<Negotiation?> GetRequesterNegotiationForActionAsync(
+            string id, string actor, CancellationToken cancellationToken);
+        Task<NegotiationActionReceipt?> GetActionReceiptAsync(string key, CancellationToken cancellationToken);
+        Task<NegotiationActionReceipt?> TryCommitApprovedStatusAsync(
+            string actor, int expectedOfferVersion, string expectedStatus, DateTime approvalExpiresAtUtc,
+            NegotiationActionReceipt receipt, CancellationToken cancellationToken);
+
         /// <summary>Atomically appends the next revision, or returns null if the state, history, or offer cap no longer permits it.</summary>
         Task<Negotiation?> TryAppendOfferAsync(
             string id, int expectedOfferVersion, string expectedStatus,

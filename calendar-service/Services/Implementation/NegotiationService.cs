@@ -1,3 +1,6 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using calendar_service.Auth;
 using calendar_service.Model;
 using calendar_service.Services.Clients;
 using calendar_service.Services.Contracts;
@@ -187,6 +190,66 @@ namespace calendar_service.Services.Implementation
             CancellationToken cancellationToken = default) =>
             TransitionAsync(id, callerUsername, expectedOfferVersion, expectedStatus,
                 NegotiationAction.Cancel, null, cancellationToken);
+
+        public async Task<NegotiationActionResult> CancelApprovedAsync(
+            ApprovedCancellation approval, CancellationToken cancellationToken)
+        {
+            EnsureApprovalCurrent(approval);
+            var negotiation = await LoadOwnedNegotiationAsync(approval, cancellationToken);
+            // The action ID cannot contain ':', so the last separator unambiguously scopes it to the actor.
+            var key = $"{approval.Actor}:{approval.ActionId}";
+            var fingerprint = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
+                new { operation = ApprovedCancellation.Operation, id = approval.NegotiationId,
+                    version = approval.ExpectedOfferVersion, status = approval.ExpectedStatus })));
+            var committed = await repository.GetActionReceiptAsync(key, cancellationToken);
+            if (committed is not null)
+                return ResolveReceipt(approval, fingerprint, committed);
+
+            EnsureApprovalCurrent(approval);
+            var now = timeProvider.GetUtcNow();
+            var transition = NegotiationTransitionRules.Evaluate(negotiation, NegotiationAction.Cancel, approval.Actor,
+                approval.ExpectedOfferVersion, approval.ExpectedStatus, now.UtcDateTime);
+            var result = new NegotiationActionResult(negotiation.Id, negotiation.CurrentOfferVersion,
+                transition.NewStatus, DateTimeOffset.FromUnixTimeMilliseconds(now.ToUnixTimeMilliseconds()).UtcDateTime);
+            committed = await repository.TryCommitApprovedStatusAsync(
+                approval.Actor, approval.ExpectedOfferVersion, approval.ExpectedStatus, approval.ExpiresAtUtc,
+                new NegotiationActionReceipt(key, fingerprint, result), cancellationToken);
+            if (committed is not null)
+                return ResolveReceipt(approval, fingerprint, committed);
+
+            var latest = await LoadOwnedNegotiationAsync(approval, cancellationToken);
+            committed = await repository.GetActionReceiptAsync(key, cancellationToken);
+            if (committed is not null)
+                return ResolveReceipt(approval, fingerprint, committed);
+
+            EnsureApprovalCurrent(approval);
+            NegotiationTransitionRules.Evaluate(latest, NegotiationAction.Cancel, approval.Actor,
+                approval.ExpectedOfferVersion, approval.ExpectedStatus, timeProvider.GetUtcNow().UtcDateTime);
+            throw new NegotiationDomainException(NegotiationError.StaleWrite,
+                "The negotiation changed before this action was saved.", latest.CurrentOfferVersion, latest.Status);
+        }
+
+        private async Task<Negotiation> LoadOwnedNegotiationAsync(
+            ApprovedCancellation approval, CancellationToken cancellationToken) =>
+            await repository.GetRequesterNegotiationForActionAsync(
+                approval.NegotiationId, approval.Actor, cancellationToken)
+            ?? throw new NegotiationDomainException(NegotiationError.NotFound, "Negotiation could not be found.");
+
+        private NegotiationActionResult ResolveReceipt(
+            ApprovedCancellation approval, string fingerprint, NegotiationActionReceipt receipt)
+        {
+            EnsureApprovalCurrent(approval);
+            if (receipt.ArgumentFingerprint != fingerprint || receipt.Result.NegotiationId != approval.NegotiationId)
+                throw new NegotiationDomainException(NegotiationError.ActionIdReused,
+                    "This action ID was already used with different arguments.");
+            return receipt.Result;
+        }
+
+        private void EnsureApprovalCurrent(ApprovedCancellation approval)
+        {
+            if (approval.ExpiresAtUtc <= timeProvider.GetUtcNow().UtcDateTime)
+                throw new NegotiationDomainException(NegotiationError.ApprovalExpired, "The action approval has expired.");
+        }
 
         public async Task<Negotiation> ExpireAsync(
             string id, int expectedOfferVersion, string expectedStatus, DateTime cutoffUtc,

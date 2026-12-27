@@ -163,10 +163,10 @@ namespace calendar_service.Mcp
             return true;
         }
 
-        private static CallToolResult Error(string code, string message) =>
+        internal static CallToolResult Error(string code, string message) =>
             Reply(new { code, message }, isError: true);
 
-        private static CallToolResult Reply<T>(T value, bool isError = false)
+        internal static CallToolResult Reply<T>(T value, bool isError = false)
         {
             var payload = JsonSerializer.SerializeToElement(value, JsonOptions);
             return new CallToolResult

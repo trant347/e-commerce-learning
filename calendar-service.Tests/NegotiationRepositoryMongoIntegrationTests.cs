@@ -310,14 +310,14 @@ namespace calendar_service.Tests
         }
 
         [MongoNegotiationFact]
-        public async Task Indexes_SupportParticipantAndExpirationQueriesWithoutTtlOrUniqueness()
+        public async Task Indexes_SupportParticipantQueriesAndEnforceOnlyReceiptUniqueness()
         {
             _ = Repository();
             _ = Repository();
             using var cursor = await _database.GetCollection<Negotiation>("Negotiation").Indexes.ListAsync();
             var indexes = await cursor.ToListAsync();
 
-            Assert.Equal(4, indexes.Count);
+            Assert.Equal(5, indexes.Count);
             Assert.Contains(indexes, index => index["key"].AsBsonDocument.Equals(
                 new BsonDocument { { "RequesterUsername", 1 }, { "CreatedAt", -1 }, { "_id", -1 } }));
             Assert.Contains(indexes, index => index["key"].AsBsonDocument.Equals(
@@ -325,8 +325,136 @@ namespace calendar_service.Tests
             Assert.Contains(indexes, index => index["key"].AsBsonDocument.Equals(
                 new BsonDocument { { "Status", 1 }, { "ExpiresAt", 1 }, { "_id", 1 } }));
             Assert.All(indexes, index => Assert.False(index.Contains("expireAfterSeconds")));
-            Assert.All(indexes.Where(index => index["name"] != "_id_"),
+            var receipts = Assert.Single(indexes, index => index["name"] == "action_receipt_key_unique");
+            Assert.Equal(new BsonDocument("ActionReceipts.Key", 1), receipts["key"].AsBsonDocument);
+            Assert.True(receipts["unique"].AsBoolean);
+            Assert.True(receipts["sparse"].AsBoolean);
+            Assert.All(indexes.Where(index => index["name"] != "_id_" && index != receipts),
                 index => Assert.False(index.GetValue("unique", false).AsBoolean));
+        }
+
+        [MongoNegotiationFact]
+        public async Task ApprovedCancellation_ReplaysTheFrozenResultAndRequiresFreshMatchingAuthorization()
+        {
+            var repository = Repository();
+            var negotiation = InitialNegotiation(status: Negotiation.StatusDraft, createdAtUtc: DateTime.UtcNow);
+            await repository.CreateAsync(negotiation);
+            await using var app = await CancelNegotiationMcpTests.StartAsync(repository);
+
+            var attempts = await Task.WhenAll(Enumerable.Range(0, 3)
+                .Select(_ => CancelNegotiationMcpTests.CallAsync(app, negotiation.Id)));
+            Assert.All(attempts, attempt => Assert.NotEqual(true, attempt.IsError));
+            var original = attempts[0].StructuredContent!.Value;
+            Assert.Equal(negotiation.Id, original.GetProperty("negotiationId").GetString());
+            Assert.Equal(Negotiation.StatusCancelled, original.GetProperty("status").GetString());
+            Assert.Equal(1, original.GetProperty("currentOfferVersion").GetInt32());
+            Assert.All(attempts, attempt => Assert.Equal(
+                original.GetRawText(), attempt.StructuredContent!.Value.GetRawText()));
+            var stored = await repository.GetByIdAsync(negotiation.Id);
+            Assert.Equal(Negotiation.StatusCancelled, stored!.Status);
+            var receipt = Assert.Single(stored.ActionReceipts!);
+            Assert.Equal(stored.UpdatedAt, receipt.Result.UpdatedAtUtc);
+            Assert.Single(stored.Offers);
+
+            await _database.GetCollection<Negotiation>("Negotiation").UpdateOneAsync(
+                n => n.Id == negotiation.Id, Builders<Negotiation>.Update.Set(n => n.UpdatedAt, stored.UpdatedAt.AddMinutes(1)));
+            var replay = await CancelNegotiationMcpTests.CallAsync(app, negotiation.Id);
+            Assert.Equal(original.GetRawText(), replay.StructuredContent!.Value.GetRawText());
+            var changed = await CancelNegotiationMcpTests.CallAsync(app, negotiation.Id, status: Negotiation.StatusCancelled);
+            Assert.Equal("ACTION_ID_REUSED", CancelNegotiationMcpTests.ReadCode(changed));
+            foreach (var invalid in new[] { "missing", "expired", "status" })
+                Assert.Equal("UNAUTHORIZED", CancelNegotiationMcpTests.ReadCode(
+                    await CancelNegotiationMcpTests.CallAsync(app, negotiation.Id, invalid: invalid)));
+        }
+
+        [MongoNegotiationFact]
+        public async Task ApprovedCancellation_OnlyDisclosesConflictsToTheExactRequesterAndDoesNotSaveFailures()
+        {
+            var repository = Repository();
+            var now = DateTime.UtcNow;
+            var negotiation = InitialNegotiation(status: Negotiation.StatusOffered, createdAtUtc: now);
+            var expired = InitialNegotiation(status: Negotiation.StatusDraft, createdAtUtc: now.AddDays(-2));
+            var terminal = InitialNegotiation(status: Negotiation.StatusDeclined, createdAtUtc: now);
+            await repository.CreateAsync(negotiation);
+            await repository.CreateAsync(expired);
+            await repository.CreateAsync(terminal);
+            await using var app = await CancelNegotiationMcpTests.StartAsync(repository);
+
+            foreach (var stale in new[]
+            {
+                await CancelNegotiationMcpTests.CallAsync(app, negotiation.Id, version: 2, status: negotiation.Status),
+                await CancelNegotiationMcpTests.CallAsync(app, negotiation.Id)
+            })
+            {
+                Assert.Equal("NEGOTIATION_VERSION_CONFLICT", CancelNegotiationMcpTests.ReadCode(stale));
+                Assert.Equal(1, stale.StructuredContent!.Value.GetProperty("currentVersion").GetInt32());
+                Assert.Equal(Negotiation.StatusOffered,
+                    stale.StructuredContent.Value.GetProperty("currentStatus").GetString());
+            }
+
+            foreach (var actor in new[] { "taskmaster", "Requester", "other" })
+            {
+                var denied = await CancelNegotiationMcpTests.CallAsync(app, negotiation.Id, actor: actor);
+                Assert.Equal("NEGOTIATION_NOT_FOUND", CancelNegotiationMcpTests.ReadCode(denied));
+                Assert.False(denied.StructuredContent!.Value.TryGetProperty("currentStatus", out _));
+            }
+
+            Assert.Equal("OFFER_EXPIRED", CancelNegotiationMcpTests.ReadCode(
+                await CancelNegotiationMcpTests.CallAsync(app, expired.Id)));
+            Assert.Equal("INVALID_NEGOTIATION_TRANSITION", CancelNegotiationMcpTests.ReadCode(
+                await CancelNegotiationMcpTests.CallAsync(app, terminal.Id, status: terminal.Status)));
+            foreach (var original in new[] { negotiation, expired, terminal })
+            {
+                var stored = await repository.GetByIdAsync(original.Id);
+                Assert.Equal(original.Status, stored!.Status);
+                Assert.Null(stored.ActionReceipts);
+            }
+        }
+
+        [MongoNegotiationFact]
+        public async Task ApprovedCancellation_ConcurrentCrossRecordReuseCommitsExactlyOneForThatActor()
+        {
+            var repository = Repository();
+            var now = DateTime.UtcNow;
+            var first = InitialNegotiation(status: Negotiation.StatusDraft, createdAtUtc: now);
+            var second = InitialNegotiation(status: Negotiation.StatusDraft, createdAtUtc: now);
+            var otherActor = InitialNegotiation(status: Negotiation.StatusDraft, createdAtUtc: now, requesterUsername: "other");
+            foreach (var negotiation in new[] { first, second, otherActor })
+                await repository.CreateAsync(negotiation);
+
+            var bothReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var ready = 0;
+            var synchronized = new Mock<INegotiationRepository>(MockBehavior.Strict);
+            synchronized.Setup(r => r.GetRequesterNegotiationForActionAsync(
+                    It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+                .Returns(repository.GetRequesterNegotiationForActionAsync);
+            synchronized.Setup(r => r.GetActionReceiptAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+                .Returns(repository.GetActionReceiptAsync);
+            synchronized.Setup(r => r.TryCommitApprovedStatusAsync(It.IsAny<string>(), It.IsAny<int>(),
+                    It.IsAny<string>(), It.IsAny<DateTime>(), It.IsAny<NegotiationActionReceipt>(), It.IsAny<CancellationToken>()))
+                .Returns(async (string actor, int version, string status, DateTime expiry,
+                    NegotiationActionReceipt receipt, CancellationToken token) =>
+                {
+                    if (Interlocked.Increment(ref ready) == 2)
+                        bothReady.SetResult();
+                    await bothReady.Task.WaitAsync(token);
+                    return await repository.TryCommitApprovedStatusAsync(actor, version, status, expiry, receipt, token);
+                });
+            await using var app = await CancelNegotiationMcpTests.StartAsync(synchronized.Object);
+
+            var results = await Task.WhenAll(CancelNegotiationMcpTests.CallAsync(app, first.Id),
+                CancelNegotiationMcpTests.CallAsync(app, second.Id));
+            var success = Assert.Single(results, result => result.IsError != true);
+            Assert.Equal("ACTION_ID_REUSED", CancelNegotiationMcpTests.ReadCode(
+                Assert.Single(results, result => result.IsError == true)));
+            var winnerId = success.StructuredContent!.Value.GetProperty("negotiationId").GetString();
+            var winner = await repository.GetByIdAsync(winnerId!);
+            var loser = await repository.GetByIdAsync(winnerId == first.Id ? second.Id : first.Id);
+            Assert.Equal(Negotiation.StatusCancelled, winner!.Status);
+            Assert.Single(winner.ActionReceipts!);
+            Assert.Equal(Negotiation.StatusDraft, loser!.Status);
+            Assert.Null(loser.ActionReceipts);
+            Assert.NotEqual(true, (await CancelNegotiationMcpTests.CallAsync(app, otherActor.Id, actor: "other")).IsError);
         }
 
         [MongoNegotiationFact]

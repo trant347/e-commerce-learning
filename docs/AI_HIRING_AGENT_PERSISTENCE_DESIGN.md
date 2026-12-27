@@ -72,6 +72,15 @@ key. Also guard against duplicate keys inside one document: multikey uniqueness
 alone does not enforce that. A losing create reloads the committed receipt
 instead of creating another negotiation.
 
+The AH-09 approved cancellation slice uses this index across existing
+negotiations as well. The same update checks exact requester, offer version,
+status, offer expiration, and authorization expiration; it saves `CANCELLED`
+and the original result (negotiation ID, offer version, status and update time)
+with the receipt. The fingerprint binds the tool name and the canonical
+negotiation ID, expected offer version, and expected status. Receipts do not
+store either credential or appear in requester/TaskMaster REST responses.
+Cancellation events remain the responsibility of AH-10.
+
 Generate candidate event/offer IDs once per logical attempt and reuse them on
 driver retries. After a successful but unacknowledged write, resolve the receipt
 before attempting another transition. When no idempotency key exists, a stale

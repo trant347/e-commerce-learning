@@ -201,8 +201,10 @@ public sealed class McpToolDiscoveryService : BackgroundService
             client = await McpClient.CreateAsync(transport, cancellationToken: connectCts.Token);
             var discovered = await client.ListToolsAsync(cancellationToken: connectCts.Token);
             var isCalendar = IsCalendarServer(server);
+            // Until AH-16, never advertise this write, including a same-named tool from another server.
             var tools = discovered.Where(tool =>
-                (CalendarDelegationPolicy.RequiredScope(tool.Name.ToLowerInvariant()) is not null) == isCalendar)
+                !string.Equals(tool.Name, CalendarDelegationPolicy.CancelNegotiationTool, StringComparison.OrdinalIgnoreCase)
+                && (CalendarDelegationPolicy.RequiredScope(tool.Name.ToLowerInvariant()) is not null) == isCalendar)
                 .ToArray();
 
             _logger.LogInformation(

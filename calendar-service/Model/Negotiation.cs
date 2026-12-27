@@ -30,6 +30,9 @@ namespace calendar_service.Model
         public string? BookingId { get; init; }
         public IReadOnlyList<OfferRevision> Offers { get; init; } = Array.Empty<OfferRevision>();
 
+        [BsonIgnoreIfNull]
+        public IReadOnlyList<NegotiationActionReceipt>? ActionReceipts { get; init; }
+
         [BsonDateTimeOptions(Kind = DateTimeKind.Utc)]
         public DateTime ExpiresAt { get; init; }
 
