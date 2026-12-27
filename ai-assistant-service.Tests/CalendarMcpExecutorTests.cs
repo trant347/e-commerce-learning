@@ -65,25 +65,20 @@ public sealed class CalendarMcpExecutorTests
     [InlineData("get_taskmaster_availability", null)]
     [InlineData("get_booking", "UNAUTHORIZED")]
     [InlineData("get_booking", "offline")]
+    [InlineData("get_negotiation", null)]
+    [InlineData("list_my_negotiations", null)]
+    [InlineData("get_negotiation", "NEGOTIATION_NOT_FOUND")]
+    [InlineData("get_negotiation", "INVALID_NEGOTIATION_ID")]
     public async Task ChatUsesDiscoveredCalendarToolsAndDoesNotAskModelToInterpretFailures(string tool, string? failure)
     {
         await using var stub = await CalendarStub.StartAsync(failure);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        var config = stub.CreateConfiguration();
         var registry = new ToolRegistry([]);
-        var categoryOptions = Options.Create(new CategoryResolutionOptions());
-        var categories = new McpCategoryEnumRefresher(registry, categoryOptions,
-            new CategoryCatalogSnapshotStore(categoryOptions, TimeProvider.System), TimeProvider.System,
-            NullLogger<McpCategoryEnumRefresher>.Instance);
-        using var discovery = new McpToolDiscoveryService(config,
-            Options.Create(new McpDiscoveryOptions { CategoryRefreshIntervalSeconds = 0 }),
-            registry, categories,
-            new CalendarDelegationTokenIssuer(config, TimeProvider.System),
-            NullLogger<McpToolDiscoveryService>.Instance);
+        using var discovery = CreateDiscovery(stub.CreateConfiguration(), registry);
         await discovery.StartAsync(timeout.Token);
         await discovery.ExecuteTask!.WaitAsync(timeout.Token);
 
-        Assert.Equal(new[] { "get_booking", "get_taskmaster_availability", "list_my_bookings" },
+        Assert.Equal(new[] { "get_booking", "get_negotiation", "get_taskmaster_availability", "list_my_bookings", "list_my_negotiations" },
             registry.All.Select(definition => definition.Name).Order(StringComparer.Ordinal));
         var model = new Mock<ITaskChatModelClient>(MockBehavior.Strict);
         model.SetupGet(client => client.Profile).Returns(new TaskModelProfile("chat", "ollama", "test", 5, 10, 128));
@@ -100,7 +95,7 @@ public sealed class CalendarMcpExecutorTests
                     Assert.Equal("string", schema.GetProperty("properties").GetProperty("status").GetProperty("type").GetString());
                     var args = tool switch
                     {
-                        "get_booking" => new Dictionary<string, JsonElement>
+                        "get_booking" or "get_negotiation" => new Dictionary<string, JsonElement>
                             { ["id"] = JsonSerializer.SerializeToElement("507f1f77bcf86cd799439011") },
                         "get_taskmaster_availability" => new Dictionary<string, JsonElement>
                         {
@@ -108,7 +103,9 @@ public sealed class CalendarMcpExecutorTests
                             ["start"] = JsonSerializer.SerializeToElement("2030-03-10T09:00Z"),
                             ["end"] = JsonSerializer.SerializeToElement("2030-03-10T12:00Z")
                         },
-                        _ => new Dictionary<string, JsonElement> { ["status"] = JsonSerializer.SerializeToElement<string?>(null) }
+                        "list_my_bookings" => new Dictionary<string, JsonElement>
+                            { ["status"] = JsonSerializer.SerializeToElement<string?>(null) },
+                        _ => new Dictionary<string, JsonElement>()
                     };
                     return new ChatModelResponse(new ChatModelMessage("assistant", null,
                         [new ChatModelToolCall("read", tool, args)]));
@@ -130,6 +127,8 @@ public sealed class CalendarMcpExecutorTests
         Assert.Equal(failure switch
         {
             "UNAUTHORIZED" => "I couldn't verify that you're authorized to access this calendar information.",
+            "NEGOTIATION_NOT_FOUND" => "I couldn't find a negotiation you can access with that ID.",
+            "INVALID_NEGOTIATION_ID" => "Please provide a valid negotiation ID.",
             "offline" => CalendarToolFailure.UnavailableAnswer,
             _ => "Verified calendar information."
         }, response.Answer);
@@ -137,13 +136,35 @@ public sealed class CalendarMcpExecutorTests
         Assert.Equal(("alice", tool), (call.Actor, call.Tool));
         Assert.Equal(tool switch
         {
-            "get_booking" => ["id"],
+            "get_booking" or "get_negotiation" => ["id"],
             "get_taskmaster_availability" => ["taskMasterId", "start", "end"],
             _ => Array.Empty<string>()
         }, call.Arguments.EnumerateObject().Select(property => property.Name));
         Assert.Contains(stub.Sessions.Values, session => session == ("discovery", string.Empty));
-        Assert.Contains(stub.Sessions.Values, session => session == ("alice",
-            tool == "get_taskmaster_availability" ? "calendar:availability:read" : "calendar:bookings:read"));
+        Assert.Contains(stub.Sessions.Values, session => session == ("alice", tool switch
+        {
+            "get_taskmaster_availability" => "calendar:availability:read",
+            "get_negotiation" or "list_my_negotiations" => "calendar:negotiations:read",
+            _ => "calendar:bookings:read"
+        }));
+        await discovery.StopAsync(timeout.Token);
+    }
+
+    [Fact]
+    public async Task Discovery_DoesNotRegisterNegotiationReadsAdvertisedByAnotherServer()
+    {
+        await using var stub = await CalendarStub.StartAsync();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var registry = new ToolRegistry([]);
+        var configuration = stub.CreateConfiguration("not-calendar");
+        using var discovery = CreateDiscovery(configuration, registry);
+        await discovery.StartAsync(timeout.Token);
+        await discovery.ExecuteTask!.WaitAsync(timeout.Token);
+
+        Assert.Null(registry.Get("get_negotiation"));
+        Assert.Null(registry.Get("list_my_negotiations"));
+        Assert.Contains(stub.Sessions.Values, session => session == ("discovery", string.Empty));
+        Assert.Empty(stub.Calls);
         await discovery.StopAsync(timeout.Token);
     }
 
@@ -157,9 +178,24 @@ public sealed class CalendarMcpExecutorTests
             executor.ExecuteMcpToolAsync("get_booking", EmptyArguments,
                 new ToolExecutionContext("alice", ["calendar:bookings:read"], "trace"), CancellationToken.None));
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+            executor.ExecuteMcpToolAsync("get_negotiation", EmptyArguments,
+                new ToolExecutionContext("alice", ["calendar:negotiations:read"], "trace"), CancellationToken.None));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
             executor.ExecuteMcpToolAsync("send_offer", EmptyArguments, CreateContext("alice"), CancellationToken.None));
 
         Assert.Equal(0, stub.RequestCount);
+    }
+
+    private static McpToolDiscoveryService CreateDiscovery(IConfiguration config, ToolRegistry registry)
+    {
+        var categoryOptions = Options.Create(new CategoryResolutionOptions());
+        var categories = new McpCategoryEnumRefresher(registry, categoryOptions,
+            new CategoryCatalogSnapshotStore(categoryOptions, TimeProvider.System), TimeProvider.System,
+            NullLogger<McpCategoryEnumRefresher>.Instance);
+        return new McpToolDiscoveryService(config,
+            Options.Create(new McpDiscoveryOptions { CategoryRefreshIntervalSeconds = 0 }),
+            registry, categories, new CalendarDelegationTokenIssuer(config, TimeProvider.System),
+            NullLogger<McpToolDiscoveryService>.Instance);
     }
 
     [Fact]
@@ -237,11 +273,11 @@ public sealed class CalendarMcpExecutorTests
                 TransportMode = HttpTransportMode.StreamableHttp
             });
 
-        public IConfiguration CreateConfiguration() => new ConfigurationBuilder()
+        public IConfiguration CreateConfiguration(string serverName = "calendar-service") => new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["CalendarDelegation:SigningKey"] = SigningKey,
-                ["McpServers:0:Name"] = "calendar-service",
+                ["McpServers:0:Name"] = serverName,
                 ["McpServers:0:Endpoint"] = $"{app.Urls.Single()}/internal/calendar/mcp",
                 ["McpServers:0:TransportMode"] = "StreamableHttp"
             }).Build();
@@ -288,7 +324,7 @@ public sealed class CalendarMcpExecutorTests
             if (method == "tools/list")
                 return Reply(message, new
                 {
-                    tools = new[] { "get_booking", "list_my_bookings", "get_taskmaster_availability" }
+                    tools = new[] { "get_booking", "list_my_bookings", "get_taskmaster_availability", "get_negotiation", "list_my_negotiations" }
                         .Select(name => new
                         {
                             name,

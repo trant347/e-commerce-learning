@@ -5,6 +5,7 @@ using System.Text.Json;
 using calendar_service.Auth;
 using calendar_service.Mcp;
 using calendar_service.Model;
+using calendar_service.Services.Clients;
 using calendar_service.Services.Contracts;
 using calendar_service.Services.DAO;
 using calendar_service.Services.Implementation;
@@ -30,7 +31,9 @@ public sealed class CalendarMcpGetBookingTests
     private const string ReadScope = "calendar:bookings:read";
     private const string AdminScope = "calendar:bookings:read:admin";
     private const string AvailabilityScope = "calendar:availability:read";
+    private const string NegotiationsScope = "calendar:negotiations:read";
     private const string SigningKey = "test-only-signing-key-for-calendar-mcp";
+    private const string MarketplaceKey = "test-only-marketplace-key-for-calendar-mcp";
 
     [Theory]
     [InlineData("ALICE", ReadScope)]
@@ -44,7 +47,7 @@ public sealed class CalendarMcpGetBookingTests
         await using var client = await ConnectAsync(app, actor, scope, timeout.Token);
 
         var tools = await client.ListToolsAsync(cancellationToken: timeout.Token);
-        Assert.Equal(new[] { "get_booking", "get_taskmaster_availability", "list_my_bookings" },
+        Assert.Equal(new[] { "get_booking", "get_negotiation", "get_taskmaster_availability", "list_my_bookings", "list_my_negotiations" },
             tools.Select(tool => tool.Name).Order(StringComparer.Ordinal));
         var result = await CallAsync(client, BookingId.ToUpperInvariant(), timeout.Token);
 
@@ -70,6 +73,130 @@ public sealed class CalendarMcpGetBookingTests
 
         AssertError("UNAUTHORIZED", await CallAsync(client, BookingId, timeout.Token));
         VerifyNoQuery(collection);
+    }
+
+    [Fact]
+    public async Task NegotiationReads_UseSignedRequesterAndExposeOnlyThePublicResponse()
+    {
+        var negotiation = CreateNegotiation();
+        var repository = new Mock<INegotiationRepository>(MockBehavior.Strict);
+        repository.Setup(repo => repo.GetByIdAsync(BookingId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(negotiation);
+        repository.Setup(repo => repo.ListForRequesterAsync("alice", It.IsAny<CancellationToken>()))
+            .ReturnsAsync([negotiation]);
+        var (app, _) = await StartAsync(negotiationRepository: repository.Object);
+        await using var host = app;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await using var client = await ConnectAsync(app, "alice", NegotiationsScope, timeout.Token);
+
+        var tools = await client.ListToolsAsync(cancellationToken: timeout.Token);
+        var get = Assert.Single(tools, tool => tool.Name == "get_negotiation");
+        var list = Assert.Single(tools, tool => tool.Name == "list_my_negotiations");
+        Assert.Equal("id", Assert.Single(get.JsonSchema.GetProperty("properties").EnumerateObject()).Name);
+        if (list.JsonSchema.TryGetProperty("properties", out var listProperties))
+            Assert.Empty(listProperties.EnumerateObject());
+        var detail = await client.CallToolAsync("get_negotiation",
+            new Dictionary<string, object?> { ["id"] = BookingId.ToUpperInvariant(), ["actor"] = "other" },
+            cancellationToken: timeout.Token);
+        var listing = await client.CallToolAsync("list_my_negotiations",
+            new Dictionary<string, object?> { ["requesterUsername"] = "other" }, cancellationToken: timeout.Token);
+
+        Assert.False(detail.IsError);
+        Assert.False(listing.IsError);
+        var payload = AssertPayload(detail);
+        Assert.Equal(payload.GetRawText(), Assert.Single(AssertPayload(listing).GetProperty("negotiations")
+            .EnumerateArray()).GetRawText());
+        Assert.Equal(BookingId, payload.GetProperty("id").GetString());
+        Assert.Equal("COUNTERED", payload.GetProperty("status").GetString());
+        Assert.Equal(2, payload.GetProperty("currentOfferVersion").GetInt32());
+        Assert.Equal(42.50m, payload.GetProperty("currentOffer").GetProperty("ratePerHour").GetDecimal());
+        Assert.Equal(new[] { "createdAtUtc", "currentOffer", "currentOfferVersion", "expiresAtUtc",
+                "id", "offers", "status", "taskMasterId", "updatedAtUtc" },
+            payload.EnumerateObject().Select(property => property.Name).Order(StringComparer.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("owner")]
+    [InlineData("other")]
+    public async Task NegotiationReads_HideNegotiationsWhenCallerIsNotTheRequester(string actor)
+    {
+        var repository = new Mock<INegotiationRepository>(MockBehavior.Strict);
+        repository.Setup(repo => repo.GetByIdAsync(BookingId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(CreateNegotiation());
+        repository.Setup(repo => repo.GetByIdAsync(MissingId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((Negotiation?)null);
+        repository.Setup(repo => repo.ListForRequesterAsync(actor, It.IsAny<CancellationToken>()))
+            .ReturnsAsync([]);
+        var (app, _) = await StartAsync(negotiationRepository: repository.Object);
+        await using var host = app;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await using var client = await ConnectAsync(app, actor, $"{NegotiationsScope} {ReadScope} {AdminScope}", timeout.Token);
+
+        var hidden = await client.CallToolAsync("get_negotiation",
+            new Dictionary<string, object?> { ["id"] = BookingId, ["requesterUsername"] = "alice" },
+            cancellationToken: timeout.Token);
+        var missing = await client.CallToolAsync("get_negotiation",
+            new Dictionary<string, object?> { ["id"] = MissingId }, cancellationToken: timeout.Token);
+        var listing = await client.CallToolAsync("list_my_negotiations", cancellationToken: timeout.Token);
+
+        AssertError("NEGOTIATION_NOT_FOUND", hidden);
+        AssertError("NEGOTIATION_NOT_FOUND", missing);
+        var payload = AssertPayload(hidden);
+        Assert.Equal(AssertPayload(missing).GetRawText(), payload.GetRawText());
+        Assert.Equal(new[] { "code", "message" }, payload.EnumerateObject().Select(property => property.Name));
+        Assert.False(listing.IsError);
+        Assert.Empty(AssertPayload(listing).GetProperty("negotiations").EnumerateArray());
+    }
+
+    [Theory]
+    [InlineData(null, null)]
+    [InlineData("alice", ReadScope + " " + AdminScope)]
+    [InlineData("alice", NegotiationsScope, true)]
+    public async Task NegotiationReads_RejectMissingOrWrongDelegationBeforeQuery(
+        string? actor, string? scope, bool marketplace = false)
+    {
+        var repository = new Mock<INegotiationRepository>(MockBehavior.Strict);
+        var (app, _) = await StartAsync(negotiationRepository: repository.Object);
+        await using var host = app;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await using var client = await ConnectAsync(app, actor, scope, timeout.Token, marketplace);
+
+        AssertError("UNAUTHORIZED", await client.CallToolAsync("get_negotiation",
+            new Dictionary<string, object?> { ["id"] = BookingId }, cancellationToken: timeout.Token));
+        AssertError("UNAUTHORIZED", await client.CallToolAsync("list_my_negotiations", cancellationToken: timeout.Token));
+        repository.VerifyNoOtherCalls();
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("not-an-object-id")]
+    public async Task GetNegotiation_RejectsMissingOrMalformedIdBeforeQuery(string? id)
+    {
+        var repository = new Mock<INegotiationRepository>(MockBehavior.Strict);
+        var (app, _) = await StartAsync(negotiationRepository: repository.Object);
+        await using var host = app;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await using var client = await ConnectAsync(app, "alice", NegotiationsScope, timeout.Token);
+
+        var arguments = id is null ? null : new Dictionary<string, object?> { ["id"] = id };
+        AssertError("INVALID_NEGOTIATION_ID", await client.CallToolAsync("get_negotiation", arguments,
+            cancellationToken: timeout.Token));
+        repository.VerifyNoOtherCalls();
+    }
+
+    private static Negotiation CreateNegotiation()
+    {
+        var current = new OfferRevision
+        {
+            OfferId = "offer-2", Version = 2, ProposedBy = OfferRevision.ProposedByTaskMaster,
+            RatePerHour = 42.50m, Currency = "USD", Message = "Public to participants only"
+        };
+        return new Negotiation
+        {
+            Id = BookingId, RequesterUsername = "alice", TaskMasterUsername = "owner", TaskMasterId = MissingId,
+            Status = Negotiation.StatusCountered, CurrentOfferVersion = current.Version, CurrentOfferId = current.OfferId,
+            Offers = [current with { OfferId = "offer-1", Version = 1, ProposedBy = OfferRevision.ProposedByRequester }, current]
+        };
     }
 
     [Fact]
@@ -263,7 +390,8 @@ public sealed class CalendarMcpGetBookingTests
             It.IsAny<CancellationToken>()), Times.Never);
 
     private static async Task<(WebApplication App, Mock<IMongoCollection<Booking>> Collection)> StartAsync(
-        Func<BsonDocument, FindOptions<Booking, Booking>, IEnumerable<Booking>>? find = null)
+        Func<BsonDocument, FindOptions<Booking, Booking>, IEnumerable<Booking>>? find = null,
+        INegotiationRepository? negotiationRepository = null)
     {
         var collection = new Mock<IMongoCollection<Booking>>();
         collection.SetupGet(c => c.Indexes).Returns(Mock.Of<IMongoIndexManager<Booking>>());
@@ -296,22 +424,27 @@ public sealed class CalendarMcpGetBookingTests
         builder.Logging.ClearProviders();
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         builder.Configuration["CalendarDelegation:SigningKey"] = SigningKey;
-        builder.Services.AddOptions<JwtSettings>();
+        builder.Services.Configure<JwtSettings>(settings => settings.Secret = MarketplaceKey);
         builder.Services.AddHttpContextAccessor();
         builder.Services.AddSingleton<CalendarDelegationValidator>();
         builder.Services.AddSingleton<IMongoDBService>(database.Object);
         builder.Services.AddSingleton<IBookingService, BookingService>();
+        builder.Services.AddSingleton(negotiationRepository ?? Mock.Of<INegotiationRepository>());
+        builder.Services.AddSingleton(Mock.Of<ITaskMasterApiClient>());
+        builder.Services.AddSingleton(TimeProvider.System);
+        builder.Services.AddScoped<INegotiationService, NegotiationService>();
         builder.Services.AddMcpServer().WithHttpTransport(options => options.Stateless = true)
             .WithTools<CalendarMcpTools>();
 
         var app = builder.Build();
+        app.UseMiddleware<JwtAuthMiddleware>();
         app.MapMcp("/mcp");
         await app.StartAsync();
         return (app, collection);
     }
 
     private static async Task<McpClient> ConnectAsync(WebApplication app, string? actor, string? scope,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, bool marketplace = false)
     {
         var options = new HttpClientTransportOptions
         {
@@ -322,13 +455,14 @@ public sealed class CalendarMcpGetBookingTests
         {
             var token = new JwtSecurityTokenHandler().CreateEncodedJwt(new SecurityTokenDescriptor
             {
-                Issuer = "ai-assistant-service",
-                Audience = "calendar-service",
-                TokenType = "calendar-delegation+jwt",
+                Issuer = marketplace ? null : "ai-assistant-service",
+                Audience = marketplace ? null : "calendar-service",
+                TokenType = marketplace ? "JWT" : "calendar-delegation+jwt",
                 Subject = new ClaimsIdentity([new Claim("sub", actor), new Claim("scope", scope!)]),
                 Expires = DateTime.UtcNow.AddMinutes(1),
                 SigningCredentials = new SigningCredentials(
-                    new SymmetricSecurityKey(Encoding.UTF8.GetBytes(SigningKey)), SecurityAlgorithms.HmacSha256)
+                    new SymmetricSecurityKey(Encoding.UTF8.GetBytes(marketplace ? MarketplaceKey : SigningKey)),
+                    SecurityAlgorithms.HmacSha256)
             });
             options.AdditionalHeaders = new Dictionary<string, string> { ["Authorization"] = $"Bearer {token}" };
         }

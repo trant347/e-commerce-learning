@@ -15,6 +15,7 @@ public sealed class CalendarDelegationValidator
 {
     internal const string BookingsReadScope = "calendar:bookings:read";
     internal const string AvailabilityReadScope = "calendar:availability:read";
+    internal const string NegotiationsReadScope = "calendar:negotiations:read";
     private const string BookingsAdminReadScope = "calendar:bookings:read:admin";
 
     private readonly TokenValidationParameters? _validationParameters;

@@ -7,12 +7,14 @@ internal static class CalendarDelegationPolicy
     internal const string BookingsReadScope = "calendar:bookings:read";
     internal const string BookingsAdminReadScope = "calendar:bookings:read:admin";
     internal const string AvailabilityReadScope = "calendar:availability:read";
+    internal const string NegotiationsReadScope = "calendar:negotiations:read";
 
     internal static string? RequiredScope(string toolName) =>
         toolName switch
         {
             "get_booking" or "list_my_bookings" => BookingsReadScope,
             "get_taskmaster_availability" => AvailabilityReadScope,
+            "get_negotiation" or "list_my_negotiations" => NegotiationsReadScope,
             _ => null
         };
 

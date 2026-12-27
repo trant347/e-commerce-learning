@@ -1,5 +1,7 @@
 ﻿using calendar_service.Auth;
+using calendar_service.Contracts;
 using calendar_service.Model;
+using calendar_service.Services;
 using calendar_service.Services.Contracts;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
@@ -14,7 +16,8 @@ namespace calendar_service.Mcp
     public sealed class CalendarMcpTools(
             IHttpContextAccessor http,
             CalendarDelegationValidator validator,
-            IBookingService bookings)
+            IBookingService bookings,
+            INegotiationService negotiations)
     {
         private const int BookingListLimit = 20;
         private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
@@ -99,6 +102,47 @@ namespace calendar_service.Mcp
                     end = booking.SlotEnd > rangeEnd ? rangeEnd : booking.SlotEnd
                 }).ToArray()
             });
+        }
+
+        [McpServerTool(Name = "get_negotiation")]
+        [Description("Returns a single negotiation where the signed-in caller is the requester.")]
+        public async Task<CallToolResult> GetNegotiation(
+            CancellationToken cancellationToken,
+            [Description("Required: the negotiation's 24-character hexadecimal ID.")] string? id = null)
+        {
+            var actor = GetActor(CalendarDelegationValidator.NegotiationsReadScope);
+            if (actor is null)
+                return Error("UNAUTHORIZED", "Valid negotiation-read delegation is required.");
+
+            if (id is not { Length: 24 } || !ObjectId.TryParse(id, out var negotiationId))
+                return Error("INVALID_NEGOTIATION_ID", "Provide a 24-character hexadecimal negotiation ID.");
+
+            Negotiation? result;
+            try
+            {
+                result = await negotiations.GetAsync(negotiationId.ToString(), actor.Actor, cancellationToken);
+            }
+            catch (NegotiationDomainException ex) when (ex.Error is NegotiationError.NotFound or NegotiationError.UnauthorizedParticipant)
+            {
+                result = null;
+            }
+
+            // The domain lookup also allows the TaskMaster; this tool is requester-only.
+            return result is not null && string.Equals(result.RequesterUsername, actor.Actor, StringComparison.Ordinal)
+                ? Reply(NegotiationResponse.From(result))
+                : Error("NEGOTIATION_NOT_FOUND", "No requester negotiation was found with that ID.");
+        }
+
+        [McpServerTool(Name = "list_my_negotiations")]
+        [Description("Lists negotiations where the signed-in caller is the requester, newest first.")]
+        public async Task<CallToolResult> ListMyNegotiations(CancellationToken cancellationToken)
+        {
+            var actor = GetActor(CalendarDelegationValidator.NegotiationsReadScope);
+            if (actor is null)
+                return Error("UNAUTHORIZED", "Valid negotiation-read delegation is required.");
+
+            var results = await negotiations.ListForRequesterAsync(actor.Actor, cancellationToken);
+            return Reply(new { negotiations = results.Select(NegotiationResponse.From).ToArray() });
         }
 
         private CalendarDelegatedActor? GetActor(string scope) =>
