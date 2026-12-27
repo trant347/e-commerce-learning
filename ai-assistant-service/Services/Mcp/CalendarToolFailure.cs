@@ -2,6 +2,8 @@ namespace ai_assistant_service.Services.Mcp;
 
 internal sealed class CalendarToolFailure(string code) : Exception
 {
+    internal string Code => code;
+
     internal string Answer => code switch
     {
         "UNAUTHORIZED" => "I couldn't verify that you're authorized to access this calendar information.",

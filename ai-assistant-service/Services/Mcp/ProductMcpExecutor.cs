@@ -5,7 +5,7 @@ using ModelContextProtocol.Protocol;
 
 namespace ai_assistant_service.Services.Mcp
 {
-    public class ProductMcpExecutor : IMcpExecutor
+    public class ProductMcpExecutor : IMcpExecutor<string>
     {
         private readonly McpClientTool client;
         public ProductMcpExecutor(McpClientTool client)

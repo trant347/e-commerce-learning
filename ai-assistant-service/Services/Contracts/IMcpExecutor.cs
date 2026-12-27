@@ -3,11 +3,11 @@ using ModelContextProtocol.Protocol;
 
 namespace ai_assistant_service.Services.Contracts
 {
-    public interface IMcpExecutor
+    public interface IMcpExecutor<TArgument>
     {
         public Task<CallToolResult> ExecuteMcpToolAsync(
             string toolName,
-            IReadOnlyDictionary<string, string> arguments,
+            IReadOnlyDictionary<string, TArgument> arguments,
             ToolExecutionContext executionContext,
             CancellationToken cancellationToken);
     }

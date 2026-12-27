@@ -229,9 +229,10 @@ public sealed class CalendarMcpGetBookingTests
     }
 
     [Theory]
-    [InlineData(20, false)]
-    [InlineData(21, true)]
-    public async Task ListMyBookings_ReturnsBoundedResultsForTheSignedRequester(int matched, bool hasMore)
+    [InlineData(20, false, " accepted ")]
+    [InlineData(21, true, " accepted ")]
+    [InlineData(20, false, null)]
+    public async Task ListMyBookings_ReturnsBoundedResultsForTheSignedRequester(int matched, bool hasMore, string? status)
     {
         BsonDocument? query = null;
         FindOptions<Booking, Booking>? options = null;
@@ -250,12 +251,19 @@ public sealed class CalendarMcpGetBookingTests
         await using var client = await ConnectAsync(app, "ALICE", $"{ReadScope} {AdminScope}", timeout.Token);
 
         var result = await client.CallToolAsync("list_my_bookings",
-            new Dictionary<string, object?> { ["status"] = " accepted ", ["requesterUsername"] = "other" },
+            new Dictionary<string, object?>
+            {
+                ["status"] = JsonSerializer.SerializeToElement(status),
+                ["requesterUsername"] = "other"
+            },
             cancellationToken: timeout.Token);
 
         Assert.False(result.IsError);
         Assert.Equal("alice", query!["RequesterUsername"].AsString);
-        Assert.Equal(Booking.StatusAccepted, query["Status"].AsString);
+        if (status is null)
+            Assert.False(query.Contains("Status"));
+        else
+            Assert.Equal(Booking.StatusAccepted, query["Status"].AsString);
         Assert.Equal(21, options!.Limit);
         var sort = options.Sort!.Render(new RenderArgs<Booking>(
             BsonSerializer.SerializerRegistry.GetSerializer<Booking>(), BsonSerializer.SerializerRegistry));

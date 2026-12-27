@@ -27,7 +27,11 @@ namespace ai_assistant_service.Tests;
 public sealed class CalendarMcpExecutorTests
 {
     private const string SigningKey = "test-only-signing-key-for-calendar-execution";
-    private static readonly IReadOnlyDictionary<string, string> EmptyArguments = new Dictionary<string, string>();
+    private static readonly IReadOnlyDictionary<string, JsonElement> EmptyArguments = new Dictionary<string, JsonElement>();
+    private const string TypedProbeArguments = """
+        {"ratePerHour":45.50,"expectedVersion":1,"durationHours":24,"slotStart":"2030-07-12T20:30:00+05:30",
+         "label":"  keep as written  ","confirmed":false,"windows":[{"offset":2,"note":null},true],"preferences":{"note":null}}
+        """;
 
     [Fact]
     public async Task ConcurrentReads_UseSeparateAuthenticatedSessionsAndDisposeThem()
@@ -37,7 +41,7 @@ public sealed class CalendarMcpExecutorTests
         var executor = stub.CreateExecutor();
 
         var results = await Task.WhenAll(
-            executor.ExecuteMcpToolAsync("get_booking", new Dictionary<string, string> { ["booking_id"] = "booking-1" },
+            executor.ExecuteMcpToolAsync("get_booking", ParseArguments("""{"booking_id":"booking-1"}"""),
                 CreateContext("alice"), timeout.Token),
             executor.ExecuteMcpToolAsync("list_my_bookings", EmptyArguments, CreateContext("bob"), timeout.Token));
 
@@ -138,8 +142,11 @@ public sealed class CalendarMcpExecutorTests
         {
             "get_booking" or "get_negotiation" => ["id"],
             "get_taskmaster_availability" => ["taskMasterId", "start", "end"],
+            "list_my_bookings" => ["status"],
             _ => Array.Empty<string>()
         }, call.Arguments.EnumerateObject().Select(property => property.Name));
+        if (tool == "list_my_bookings")
+            Assert.Equal(JsonValueKind.Null, call.Arguments.GetProperty("status").ValueKind);
         Assert.Contains(stub.Sessions.Values, session => session == ("discovery", string.Empty));
         Assert.Contains(stub.Sessions.Values, session => session == ("alice", tool switch
         {
@@ -149,6 +156,143 @@ public sealed class CalendarMcpExecutorTests
         }));
         await discovery.StopAsync(timeout.Token);
     }
+
+    [Theory]
+    [InlineData("45.50")]
+    [InlineData("455e-1")]
+    public async Task TypedContract_PreservesJsonKindsOnTheDelegatedWire(string rate)
+    {
+        await using var stub = await CalendarStub.StartAsync();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var registry = await RegisterTypedProbeAsync(stub, timeout.Token);
+        var arguments = ParseArguments(TypedProbeArguments);
+        arguments["ratePerHour"] = ParseArguments($$"""{"rate":{{rate}}}""")["rate"];
+        arguments["note"] = JsonSerializer.SerializeToElement<string?>(null);
+
+        var result = await registry.ExecuteAsync(CreateContext("alice"), "get_negotiation", arguments, timeout.Token);
+
+        Assert.Equal("""{"actor":"alice"}""", result);
+        var call = Assert.Single(stub.Calls);
+        Assert.Equal(("alice", "get_negotiation"), (call.Actor, call.Tool));
+        Assert.Contains(stub.Sessions.Values, session => session == ("alice", "calendar:negotiations:read"));
+        Assert.Equal(JsonValueKind.Number, call.Arguments.GetProperty("ratePerHour").ValueKind);
+        Assert.Equal(rate, call.Arguments.GetProperty("ratePerHour").GetRawText());
+        Assert.Equal(45.50m, call.Arguments.GetProperty("ratePerHour").GetDecimal());
+        Assert.Equal(1, call.Arguments.GetProperty("expectedVersion").GetInt32());
+        Assert.Equal(24, call.Arguments.GetProperty("durationHours").GetInt32());
+        Assert.Equal("2030-07-12T15:00:00Z", call.Arguments.GetProperty("slotStart").GetString());
+        Assert.Equal("  keep as written  ", call.Arguments.GetProperty("label").GetString());
+        Assert.False(call.Arguments.GetProperty("confirmed").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, call.Arguments.GetProperty("note").ValueKind);
+        var windows = call.Arguments.GetProperty("windows");
+        Assert.Equal(2, windows[0].GetProperty("offset").GetInt32());
+        Assert.Equal(JsonValueKind.Null, windows[0].GetProperty("note").ValueKind);
+        Assert.True(windows[1].GetBoolean());
+        Assert.Equal(JsonValueKind.Null, call.Arguments.GetProperty("preferences").GetProperty("note").ValueKind);
+        Assert.Equal(arguments.Count, call.Arguments.EnumerateObject().Count());
+    }
+
+    [Theory]
+    [InlineData("ratePerHour", null)]
+    [InlineData("ratePerHour", "null")]
+    [InlineData("ratePerHour", "\"45.50\"")]
+    [InlineData("ratePerHour", "45.501")]
+    [InlineData("ratePerHour", "45.50000000000000000000000000001")]
+    [InlineData("ratePerHour", "1e90")]
+    [InlineData("ratePerHour", "0")]
+    [InlineData("ratePerHour", "1000.01")]
+    [InlineData("expectedVersion", "2147483648")]
+    [InlineData("expectedVersion", "1.5")]
+    [InlineData("expectedVersion", "0")]
+    [InlineData("durationHours", "25")]
+    [InlineData("durationHours", "[1]")]
+    [InlineData("slotStart", "\"2030-07-12T15:00:00\"")]
+    [InlineData("slotStart", "\"2030-02-30T15:00:00Z\"")]
+    [InlineData("slotStart", "\"2030-07-12T15:00:00+05:30\"")]
+    [InlineData("slotStart", "\"2030-07-12T15:00:01Z\"")]
+    [InlineData("slotStart", "\"2030-07-12T15:00:00+15:00\"")]
+    [InlineData("label", "\" NONE \"")]
+    [InlineData("confirmed", "\"false\"")]
+    [InlineData("windows", "[{\"offset\":\"2\",\"note\":null},true]")]
+    [InlineData("preferences", "[]")]
+    [InlineData("action-id", "\"model-action\"")]
+    [InlineData("approval_token", "\"model-approval\"")]
+    [InlineData("caller_id", "\"different-caller\"")]
+    public async Task TypedContract_RejectsInvalidArgumentsBeforeTheDelegatedRequest(string field, string? json)
+    {
+        await using var stub = await CalendarStub.StartAsync();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var registry = await RegisterTypedProbeAsync(stub, timeout.Token);
+        var arguments = ParseArguments(TypedProbeArguments);
+        if (json is null)
+            arguments.Remove(field);
+        else
+            arguments[field] = ParseArguments($$"""{"value":{{json}}}""")["value"];
+        var requestsBefore = stub.RequestCount;
+
+        var failure = await Assert.ThrowsAsync<CalendarToolFailure>(() =>
+            registry.ExecuteAsync(CreateContext("alice"), "get_negotiation", arguments, timeout.Token));
+
+        Assert.Equal("INVALID_CALENDAR_ARGUMENTS", failure.Code);
+        Assert.Equal(requestsBefore, stub.RequestCount);
+        Assert.Empty(stub.Calls);
+    }
+
+    [Theory]
+    [InlineData("get_booking")]
+    [InlineData("get_negotiation")]
+    public async Task DiscoveredRead_RejectsArrayIdBeforeTheDelegatedRequest(string tool)
+    {
+        await using var stub = await CalendarStub.StartAsync();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var registry = new ToolRegistry([]);
+        using var discovery = CreateDiscovery(stub.CreateConfiguration(), registry);
+        await discovery.StartAsync(timeout.Token);
+        await discovery.ExecuteTask!.WaitAsync(timeout.Token);
+        var requestsBefore = stub.RequestCount;
+
+        var failure = await Assert.ThrowsAsync<CalendarToolFailure>(() =>
+            registry.ExecuteAsync(CreateContext("alice"), tool, ParseArguments("""{"id":["abc"]}"""), timeout.Token));
+
+        Assert.Equal("INVALID_CALENDAR_ARGUMENTS", failure.Code);
+        Assert.Equal(requestsBefore, stub.RequestCount);
+        await discovery.StopAsync(timeout.Token);
+    }
+
+    private static async Task<ToolRegistry> RegisterTypedProbeAsync(CalendarStub stub, CancellationToken cancellationToken)
+    {
+        await using var transport = new HttpClientTransport(stub.CreateServerConfig().CreateTransportOptions());
+        await using var client = await McpClient.CreateAsync(transport, cancellationToken: cancellationToken);
+        var tool = (await client.ListToolsAsync(cancellationToken: cancellationToken))
+            .Single(candidate => candidate.Name == "get_negotiation");
+        var registry = new ToolRegistry([]);
+        // The loopback server uses an existing read scope to probe the wire without registering any mutation.
+        registry.Register(new McpRemoteTool<JsonElement>(tool, stub.CreateExecutor(), BindTypedProbe));
+        return registry;
+    }
+
+    private static IReadOnlyDictionary<string, JsonElement> BindTypedProbe(IReadOnlyDictionary<string, JsonElement> args)
+    {
+        CalendarMcpArguments.RequireMoney(args, "ratePerHour", 0.01m, 1000m);
+        CalendarMcpArguments.RequireInteger(args, "expectedVersion", 1, int.MaxValue);
+        CalendarMcpArguments.RequireInteger(args, "durationHours", 1, 24);
+        CalendarMcpArguments.RequireString(args, "label");
+        var slotStart = CalendarMcpArguments.RequireUtcHour(args, "slotStart");
+
+        if (!args.TryGetValue("confirmed", out var confirmed) || confirmed.ValueKind is not (JsonValueKind.True or JsonValueKind.False)
+            || !args.TryGetValue("windows", out var windows) || windows.ValueKind != JsonValueKind.Array
+            || windows.GetArrayLength() != 2 || windows[0].ValueKind != JsonValueKind.Object
+            || !windows[0].TryGetProperty("offset", out var offset) || offset.ValueKind != JsonValueKind.Number
+            || windows[1].ValueKind is not (JsonValueKind.True or JsonValueKind.False)
+            || !args.TryGetValue("preferences", out var preferences) || preferences.ValueKind != JsonValueKind.Object
+            || (args.TryGetValue("note", out var note) && note.ValueKind is not (JsonValueKind.String or JsonValueKind.Null)))
+            throw new CalendarToolFailure("INVALID_CALENDAR_ARGUMENTS");
+
+        return new Dictionary<string, JsonElement>(args) { ["slotStart"] = JsonSerializer.SerializeToElement(slotStart) };
+    }
+
+    private static Dictionary<string, JsonElement> ParseArguments(string json) =>
+        JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(json)!;
 
     [Fact]
     public async Task Discovery_DoesNotRegisterNegotiationReadsAdvertisedByAnotherServer()
@@ -204,7 +348,7 @@ public sealed class CalendarMcpExecutorTests
         await using var stub = await CalendarStub.StartAsync();
         using var cancellation = new CancellationTokenSource();
         var operation = stub.CreateExecutor().ExecuteMcpToolAsync("get_booking",
-            new Dictionary<string, string> { ["booking_id"] = "slow" },
+            ParseArguments("""{"booking_id":"slow"}"""),
             CreateContext("alice"), cancellation.Token);
 
         try
@@ -265,13 +409,15 @@ public sealed class CalendarMcpExecutorTests
         }
 
         public CalendarMcpExecutor CreateExecutor() => new(
-            new CalendarDelegationTokenIssuer(CreateConfiguration(), TimeProvider.System),
-            new McpServerConfig
+            new CalendarDelegationTokenIssuer(CreateConfiguration(), TimeProvider.System), CreateServerConfig());
+
+        public McpServerConfig CreateServerConfig() =>
+            new()
             {
                 Name = "calendar-service",
                 Endpoint = $"{app.Urls.Single()}/internal/calendar/mcp",
                 TransportMode = HttpTransportMode.StreamableHttp
-            });
+            };
 
         public IConfiguration CreateConfiguration(string serverName = "calendar-service") => new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
@@ -324,7 +470,7 @@ public sealed class CalendarMcpExecutorTests
             if (method == "tools/list")
                 return Reply(message, new
                 {
-                    tools = new[] { "get_booking", "list_my_bookings", "get_taskmaster_availability", "get_negotiation", "list_my_negotiations" }
+                    tools = new[] { "get_booking", "list_my_bookings", "get_taskmaster_availability", "get_negotiation", "list_my_negotiations", "start_negotiation" }
                         .Select(name => new
                         {
                             name,

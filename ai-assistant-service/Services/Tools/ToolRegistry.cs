@@ -27,36 +27,35 @@ public sealed class ToolRegistry
         ],
         StringComparer.OrdinalIgnoreCase);
 
-    private readonly ConcurrentDictionary<string, IToolDefinition> _tools;
+    private readonly ConcurrentDictionary<string, IToolDefinitionMetadata> _tools;
     private readonly CategoryCatalogSnapshotStore? _categoryCatalogSnapshots;
 
     public ToolRegistry(
         IEnumerable<IToolDefinition> tools,
         CategoryCatalogSnapshotStore? categoryCatalogSnapshots = null)
     {
-        _tools = new ConcurrentDictionary<string, IToolDefinition>(
-            tools.ToDictionary(t => t.Name),
+        _tools = new ConcurrentDictionary<string, IToolDefinitionMetadata>(
+            tools.ToDictionary<IToolDefinition, string, IToolDefinitionMetadata>(t => t.Name, t => t),
             StringComparer.OrdinalIgnoreCase);
         _categoryCatalogSnapshots = categoryCatalogSnapshots;
     }
 
     /// <summary>All registered tools — used to build shared model tool definitions.</summary>
-    public IReadOnlyCollection<IToolDefinition> All => _tools.Values.ToList();
+    public IReadOnlyCollection<IToolDefinitionMetadata> All => _tools.Values.ToList();
 
     /// <summary>Look up a tool by the name the LLM returned in its tool_call.</summary>
-    public IToolDefinition? Get(string name)
+    public IToolDefinitionMetadata? Get(string name)
         => _tools.TryGetValue(name, out var tool) ? tool : null;
 
     /// <summary>
     /// Dynamically register (or replace) a tool at runtime.
     /// Used by MCP tool discovery to add remotely-discovered tools.
     /// </summary>
-    public void Register(IToolDefinition tool)
+    public void Register(IToolDefinitionMetadata tool)
         => _tools[tool.Name] = tool;
 
     /// <summary>
-    /// Execute a tool by name. Flattens JsonElement argument values to strings
-    /// before passing them to the tool implementation.
+    /// Execute a tool by name, preserving JSON values for typed tools.
     /// </summary>
     public async Task<string> ExecuteAsync(
         ToolExecutionContext executionContext,
@@ -70,11 +69,11 @@ public sealed class ToolRegistry
         if (tool is null)
             return $"Tool '{toolName}' is not registered.";
 
-        var isCalendarRead = tool is McpRemoteTool && Auth.CalendarDelegationPolicy.RequiredScope(tool.Name) is not null;
-        var reservedArgument = arguments.Keys.FirstOrDefault(IsReservedExecutionMetadata);
+        var typedTool = tool as IToolDefinition<JsonElement>;
+        var reservedArgument = arguments.Keys.FirstOrDefault(name => IsReservedExecutionMetadata(name, typedTool is not null));
         if (reservedArgument is not null)
         {
-            if (isCalendarRead)
+            if (typedTool is not null && Auth.CalendarDelegationPolicy.RequiredScope(tool.Name) is not null)
                 throw new CalendarToolFailure("INVALID_CALENDAR_ARGUMENTS");
 
             return JsonSerializer.Serialize(new
@@ -84,19 +83,11 @@ public sealed class ToolRegistry
             });
         }
 
-        if (isCalendarRead)
-        {
-            var calendarArgs = new Dictionary<string, string>(StringComparer.Ordinal);
-            foreach (var (name, value) in arguments)
-            {
-                if (value.ValueKind == JsonValueKind.Null)
-                    continue;
-                if (value.ValueKind != JsonValueKind.String)
-                    throw new CalendarToolFailure("INVALID_CALENDAR_ARGUMENTS");
-                calendarArgs.Add(name, value.GetString()!);
-            }
-            return await tool.ExecuteAsync(executionContext, calendarArgs, cancellationToken);
-        }
+        if (typedTool is not null)
+            return await typedTool.ExecuteAsync(executionContext, arguments, cancellationToken);
+
+        if (tool is not IToolDefinition<string> legacyTool)
+            throw new InvalidOperationException("The registered tool has no supported argument contract.");
 
         if (string.Equals(
                 toolName,
@@ -116,19 +107,21 @@ public sealed class ToolRegistry
             });
         }
 
-        // Flatten JsonElement values → plain strings for the tool to consume
         var flatArgs = arguments.ToDictionary(
             kvp => kvp.Key,
             kvp => FlattenToString(kvp.Value),
             StringComparer.OrdinalIgnoreCase);
 
-        return await tool.ExecuteAsync(executionContext, flatArgs, cancellationToken);
+        return await legacyTool.ExecuteAsync(executionContext, flatArgs, cancellationToken);
     }
 
-    private static bool IsReservedExecutionMetadata(string name)
+    private static bool IsReservedExecutionMetadata(string name, bool typed)
     {
         var normalized = name.Replace("_", string.Empty).Replace("-", string.Empty);
-        return ReservedExecutionMetadataNames.Contains(normalized);
+        return ReservedExecutionMetadataNames.Contains(normalized)
+            || (typed && normalized.ToLowerInvariant() is
+                "caller" or "callerid" or "actorid" or "approval" or "approvalid" or "approvaltoken"
+                or "approvalclaim" or "idempotencykey");
     }
 
     /// <summary>

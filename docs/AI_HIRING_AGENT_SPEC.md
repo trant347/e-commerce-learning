@@ -664,6 +664,8 @@ Example result:
 
 The `FlattenToString`/`NormalizePlaceholder` path must not apply to hiring tools. Any retained compatibility normalization for existing product search must be explicit and isolated to that read-only tool; it must not silently affect mutation parameters.
 
+The typed calendar transport is shared by booking and negotiation reads. Their existing argument checks and downstream validation remain in place; product tools keep their legacy string transport until AH-26/AH-27. The typed transport and scalar validation helpers do not register or authorize negotiation mutations.
+
 ### 11.5 Calendar MCP server
 
 AH-03 selected `ModelContextProtocol.AspNetCore` **2.4.0** for calendar-service on .NET 8. The server uses `AddMcpServer().WithHttpTransport(options => options.Stateless = true).WithTools<CalendarMcpTools>()` and exposes `/mcp` via `MapMcp("/mcp")`. The assistant uses the same configured endpoint and explicit `StreamableHttp` mode for discovery and delegated execution. Product-service remains on legacy HTTP+SSE.

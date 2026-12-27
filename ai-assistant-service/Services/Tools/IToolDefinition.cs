@@ -4,7 +4,7 @@
 /// Defines a single callable tool that the LLM can invoke (MCP-style tool-calling).
 /// Each implementation represents one capability (e.g. search task masters, get bookings).
 /// </summary>
-public interface IToolDefinition
+public interface IToolDefinitionMetadata
 {
     /// <summary>Unique machine-readable name sent to the LLM (e.g. "search_task_masters").</summary>
     string Name { get; }
@@ -17,7 +17,10 @@ public interface IToolDefinition
     /// Converted to a typed shared definition before provider serialization.
     /// </summary>
     object ParametersSchema { get; }
+}
 
+public interface IToolDefinition<TArgument> : IToolDefinitionMetadata
+{
     /// <summary>
     /// Execute the tool with trusted execution metadata and the separate arguments
     /// provided by the LLM.
@@ -28,6 +31,9 @@ public interface IToolDefinition
     /// <returns>Plain-text result to feed back to the LLM as a tool message.</returns>
     Task<string> ExecuteAsync(
         ToolExecutionContext executionContext,
-        IReadOnlyDictionary<string, string> arguments,
+        IReadOnlyDictionary<string, TArgument> arguments,
         CancellationToken cancellationToken);
 }
+
+/// <summary>Legacy tool contract for existing string-based callers.</summary>
+public interface IToolDefinition : IToolDefinition<string>;
