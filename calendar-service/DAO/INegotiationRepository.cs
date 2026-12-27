@@ -14,20 +14,21 @@ namespace calendar_service.Services.DAO
         Task<NegotiationActionReceipt?> GetActionReceiptAsync(string key, CancellationToken cancellationToken);
         Task<NegotiationActionReceipt?> TryCommitApprovedStatusAsync(
             string actor, int expectedOfferVersion, string expectedStatus, DateTime approvalExpiresAtUtc,
-            NegotiationActionReceipt receipt, CancellationToken cancellationToken);
+            NegotiationActionReceipt receipt, string actionId, string? agentRunId, CancellationToken cancellationToken);
         Task<NegotiationActionReceipt?> TryCommitAuthorizedOfferActionAsync(
             string actor, int expectedOfferVersion, DateTime authorizationExpiresAtUtc,
-            NegotiationActionReceipt receipt, OfferRevision? offer, CancellationToken cancellationToken);
+            NegotiationActionReceipt receipt, OfferRevision? offer, string actionId, string? agentRunId,
+            CancellationToken cancellationToken);
         Task<NegotiationActionReceipt?> TryCommitApprovedSendAsync(
             string actor, int expectedOfferVersion, DateTime approvalExpiresAtUtc, DateTime newExpiresAtUtc,
             NegotiationActionReceipt receipt, string actionId, string? agentRunId, CancellationToken cancellationToken);
 
-        /// <summary>Atomically appends the next revision, or returns null if the state, history, or offer cap no longer permits it.</summary>
+        /// <summary>Atomically appends the next revision and event, or returns null if the state, history, or offer cap no longer permits it.</summary>
         Task<Negotiation?> TryAppendOfferAsync(
             string id, int expectedOfferVersion, string expectedStatus,
             OfferRevision offer, string newStatus, CancellationToken cancellationToken = default);
 
-        /// <summary>Atomically changes only status and timestamp, or returns null if the expected state does not match.</summary>
+        /// <summary>Atomically changes status and timestamp and appends any corresponding event, or returns null if the expected state does not match.</summary>
         Task<Negotiation?> TryUpdateStatusAsync(
             string id, int expectedOfferVersion, string expectedStatus,
             string newStatus, CancellationToken cancellationToken = default);
@@ -46,7 +47,7 @@ namespace calendar_service.Services.DAO
         Task<List<Negotiation>> FindDueForExpirationAsync(
             DateTime cutoffUtc, CancellationToken cancellationToken = default);
 
-        /// <summary>Atomically marks a negotiation EXPIRED only if its version and status still match and it is due at cutoffUtc; otherwise returns null.</summary>
+        /// <summary>Atomically marks a negotiation EXPIRED and appends its event only if its version and status still match and it is due at cutoffUtc.</summary>
         Task<Negotiation?> TryExpireAsync(
             string id, int expectedOfferVersion, string expectedStatus, DateTime cutoffUtc,
             CancellationToken cancellationToken = default);

@@ -1,0 +1,78 @@
+[
+  {
+    "eventId": "915b1ed5-6705-4b17-bbac-e6ad19ca3c10",
+    "eventType": "NEGOTIATION_COUNTERED",
+    "schemaVersion": 1,
+    "occurredAt": "2026-12-10T14:00:00Z",
+    "negotiationId": "507f1f77bcf86cd799439012",
+    "requesterUsername": "requester",
+    "taskMasterId": "607f1f77bcf86cd799439012",
+    "taskMasterUsername": "provider",
+    "negotiationVersion": 2,
+    "payload": { "offerId": "e789e003-446e-492a-8f14-75c187129d3c", "expiresAtUtc": "2026-12-11T11:30:00Z", "wasSent": true }
+  },
+  {
+    "eventId": "340445ca-8195-4273-9373-304b1ae92cb9",
+    "eventType": "NEGOTIATION_OFFERED",
+    "schemaVersion": 1,
+    "occurredAt": "2026-12-10T15:00:00Z",
+    "negotiationId": "507f1f77bcf86cd799439012",
+    "requesterUsername": "requester",
+    "taskMasterId": "607f1f77bcf86cd799439012",
+    "taskMasterUsername": "provider",
+    "negotiationVersion": 3,
+    "agentRunId": "run-42",
+    "actionId": "action-18",
+    "payload": { "offerId": "8042459f-637e-4d56-8227-a43ffc885981", "expiresAtUtc": "2026-12-11T12:00:00Z", "wasSent": true }
+  },
+  {
+    "eventId": "bc0c6679-c56e-4c2a-a3f0-47332402b2e9",
+    "eventType": "NEGOTIATION_AGREED",
+    "schemaVersion": 1,
+    "occurredAt": "2026-12-10T16:00:00Z",
+    "negotiationId": "507f1f77bcf86cd799439012",
+    "requesterUsername": "requester",
+    "taskMasterId": "607f1f77bcf86cd799439012",
+    "taskMasterUsername": "provider",
+    "negotiationVersion": 3,
+    "payload": { "offerId": "8042459f-637e-4d56-8227-a43ffc885981", "expiresAtUtc": "2026-12-11T12:00:00Z", "wasSent": true }
+  },
+  {
+    "eventId": "2157c2df-c27d-4a0f-99cd-3a6e19ccc41b",
+    "eventType": "NEGOTIATION_DECLINED",
+    "schemaVersion": 1,
+    "occurredAt": "2026-12-10T16:00:00Z",
+    "negotiationId": "507f1f77bcf86cd799439013",
+    "requesterUsername": "requester",
+    "taskMasterId": "607f1f77bcf86cd799439012",
+    "taskMasterUsername": "provider",
+    "negotiationVersion": 2,
+    "payload": { "offerId": "cef3f892-83a2-4150-ab75-4365074b500a", "expiresAtUtc": "2026-12-11T12:00:00Z", "wasSent": true }
+  },
+  {
+    "eventId": "520dd52e-fb9c-4f28-b6e2-6d07f7e0c210",
+    "eventType": "NEGOTIATION_EXPIRED",
+    "schemaVersion": 1,
+    "occurredAt": "2026-12-11T12:00:00Z",
+    "negotiationId": "507f1f77bcf86cd799439014",
+    "requesterUsername": "requester",
+    "taskMasterId": "607f1f77bcf86cd799439012",
+    "taskMasterUsername": "provider",
+    "negotiationVersion": 1,
+    "payload": { "offerId": "d903f6e9-31b2-44dc-a044-a82b8fbe1428", "expiresAtUtc": "2026-12-11T12:00:00Z", "wasSent": true }
+  },
+  {
+    "eventId": "a6d13e87-d2d6-4120-8cdf-a756b2bdfe14",
+    "eventType": "NEGOTIATION_CANCELLED",
+    "schemaVersion": 1,
+    "occurredAt": "2026-12-10T16:00:00Z",
+    "negotiationId": "507f1f77bcf86cd799439015",
+    "requesterUsername": "requester",
+    "taskMasterId": "607f1f77bcf86cd799439012",
+    "taskMasterUsername": "provider",
+    "negotiationVersion": 1,
+    "agentRunId": "run-55",
+    "actionId": "action-19",
+    "payload": { "offerId": "3a89ac98-c2e5-4812-971d-47e5e3a23542", "expiresAtUtc": "2026-12-11T12:00:00Z", "wasSent": false }
+  }
+]

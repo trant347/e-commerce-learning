@@ -96,7 +96,8 @@ public sealed class CalendarDelegationValidator
         var proof = ValidateActionProof(request, ApprovedCancellation.Scope, ApprovedCancellation.Operation,
             id, expectedVersion, expectedStatus);
         return proof is { } trusted
-            ? new ApprovedCancellation(trusted.Actor, trusted.ActionId, id, expectedVersion, expectedStatus, trusted.ExpiresAt)
+            ? new ApprovedCancellation(trusted.Actor, trusted.ActionId, id, expectedVersion, expectedStatus,
+                trusted.ExpiresAt, trusted.AgentRunId)
             : null;
     }
 

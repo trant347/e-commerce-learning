@@ -5,7 +5,7 @@ namespace calendar_service.Model;
 
 public sealed record NegotiationOutboxEntry(
     string Key,
-    NegotiationOfferedEventV1 Envelope,
+    NegotiationEventV1 Envelope,
     [property: BsonIgnoreIfNull] string? TraceParent)
 {
     [BsonIgnoreIfNull]
