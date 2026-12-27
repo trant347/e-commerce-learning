@@ -445,6 +445,16 @@ isolated calendar MCP fixture. Each requires operation-specific delegation and
 an independently signed authorization for the exact action and expected state.
 Ordinary chat neither advertises nor dispatches these handlers.
 
+The same fixture exercises `start_negotiation`: operation-specific send
+delegation and explicit signed approval for an existing draft awaiting
+approval, its immutable offer version, and the fresh expiry. The atomic
+send makes the draft visible to the TaskMaster and persists a replayable
+receipt without adding a revision. The production calendar MCP server and
+ordinary chat still expose only reads for negotiations; production issuance,
+registration, and dispatch of writes depend on AH-16. The live assistant
+verifier covers the production discovery and chat path, not approval-bound
+writes; the isolated Calendar MCP/Mongo fixture covers the write boundary.
+
 **Estimate:** 1-2 weeks  
 **Dependencies:** AH-02, AH-03, AH-06  
 **Primary services:** `calendar-service`, `ai-assistant-service`
@@ -457,10 +467,9 @@ Ordinary chat neither advertises nor dispatches these handlers.
 - Require delegated identity, appropriate scopes, and stable action IDs for
   mutations via AH-02's trusted metadata, never model arguments. Check the
   expected offer version and status when mutating an existing negotiation.
-- Require an approval-bound scope or claim for sending an approved offer.
-  Calendar-service cannot currently distinguish human approval from the
-  delegated agent acting as the requester; requester identity alone is not
-  sufficient approval evidence. Approval verification is deferred from AH-06.1.
+- Require send-scoped requester delegation and a separately signed explicit
+  approval for sending an approved offer. Requester identity alone is not
+  sufficient approval evidence.
 - Preserve JSON types across `IToolDefinition`, `ToolRegistry`, and
   `McpRemoteTool`, binding hiring parameters to explicit domain DTOs.
 - Validate bounded decimals, integer versions/durations, explicit-timezone dates

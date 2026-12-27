@@ -130,15 +130,23 @@ namespace calendar_service.Services.DAO
             TryCommitActionAsync(actor, expectedOfferVersion, Negotiation.StatusCountered, authorizationExpiresAtUtc,
                 receipt, offer, cancellationToken);
 
+        public Task<NegotiationActionReceipt?> TryCommitApprovedSendAsync(
+            string actor, int expectedOfferVersion, DateTime approvalExpiresAtUtc, DateTime newExpiresAtUtc,
+            NegotiationActionReceipt receipt, CancellationToken cancellationToken) =>
+            TryCommitActionAsync(actor, expectedOfferVersion, Negotiation.StatusAwaitingRequesterApproval,
+                approvalExpiresAtUtc, receipt, null, cancellationToken, newExpiresAtUtc);
+
         private async Task<NegotiationActionReceipt?> TryCommitActionAsync(
             string actor, int expectedOfferVersion, string expectedStatus, DateTime authorizationExpiresAtUtc,
-            NegotiationActionReceipt receipt, OfferRevision? offer, CancellationToken cancellationToken)
+            NegotiationActionReceipt receipt, OfferRevision? offer, CancellationToken cancellationToken,
+            DateTime? sentOfferExpiresAtUtc = null)
         {
             var result = receipt.Result;
             var filter = Builders<Negotiation>.Filter;
             var deadlines = new BsonArray
             {
-                new BsonDocument("$gt", new BsonArray { "$ExpiresAt", "$$NOW" }),
+                new BsonDocument("$gt", new BsonArray
+                    { sentOfferExpiresAtUtc is { } sendExpiry ? new BsonDateTime(sendExpiry) : "$ExpiresAt", "$$NOW" }),
                 new BsonDocument("$gt", new BsonArray { authorizationExpiresAtUtc, "$$NOW" })
             };
             var match = filter.Eq(n => n.Id, result.NegotiationId)
@@ -150,7 +158,13 @@ namespace calendar_service.Services.DAO
                 .Set(n => n.Status, result.Status)
                 .Set(n => n.UpdatedAt, result.UpdatedAtUtc)
                 .Push(n => n.ActionReceipts, receipt);
-            if (offer is not null)
+            if (sentOfferExpiresAtUtc is { } expiresAt)
+            {
+                match &= filter.Eq(n => n.FirstSentAtUtc, null);
+                update = update.Set(n => n.FirstSentAtUtc, result.UpdatedAtUtc)
+                    .Set(n => n.ExpiresAt, expiresAt);
+            }
+            else if (offer is not null)
             {
                 if (offer.Version != (long)expectedOfferVersion + 1 || offer.Version != result.CurrentOfferVersion)
                     throw new ArgumentException("The offer must be the next sequential revision.", nameof(offer));

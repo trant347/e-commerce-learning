@@ -14,10 +14,64 @@ namespace calendar_service.Tests;
 
 public sealed class NegotiationOfferMcpTests
 {
+    internal const string Start = "start_negotiation";
     internal const string Revise = "revise_negotiation_offer";
     internal const string Accept = "accept_counteroffer";
     internal const string Decline = "decline_counteroffer";
     private const string Id = "507f1f77bcf86cd799439011";
+
+    [Theory]
+    [InlineData("approved", "missing-proof")]
+    [InlineData("approved", "wrong-scope")]
+    [InlineData("approved", "missing-action-id")]
+    [InlineData("approved", "wrong-action-id")]
+    [InlineData("approved", "wrong-operation")]
+    [InlineData("approved", "wrong-actor")]
+    [InlineData("approved", "wrong-id")]
+    [InlineData("approved", "wrong-version")]
+    [InlineData("approved", "wrong-status")]
+    [InlineData("approved", "missing-terms")]
+    [InlineData("approved", "different-terms")]
+    [InlineData("approved", "wrong-issuer-key")]
+    [InlineData("approved", "expired-proof")]
+    [InlineData("approved", "marketplace-token")]
+    [InlineData("policy_authorized", null)]
+    [InlineData("pre_authorized", null)]
+    [InlineData(null, null)]
+    public async Task InitialSendRequiresExplicitApprovalForTheExactAction(string? authorization, string? invalid)
+    {
+        var repository = new Mock<INegotiationRepository>(MockBehavior.Strict);
+        await using var app = await StartAsync(repository.Object);
+        var result = await CallAsync(app, Start, Id, version: 1, status: Negotiation.StatusAwaitingRequesterApproval,
+            authorization: authorization, invalid: invalid);
+        Assert.Equal("UNAUTHORIZED", CancelNegotiationMcpTests.ReadCode(result));
+        repository.VerifyNoOtherCalls();
+    }
+
+    [Theory]
+    [InlineData("expiresAtUtc", null)]
+    [InlineData("expiresAtUtc", "{}")]
+    [InlineData("expiresAtUtc", "\"2030-07-12T15:00:00\"")]
+    [InlineData("expiresAtUtc", "\"2030-07-12T15:00:00.0001Z\"")]
+    [InlineData("expectedOfferVersion", "1.5")]
+    [InlineData("actionId", "\"action-1\"")]
+    [InlineData("ratePerHour", "42.50")]
+    [InlineData("approvalToken", "\"model-assertion\"")]
+    public async Task InitialSendRejectsMalformedOrExtraArguments(string field, string? json)
+    {
+        var repository = new Mock<INegotiationRepository>(MockBehavior.Strict);
+        await using var app = await StartAsync(repository.Object);
+        var result = await CallAsync(app, Start, Id, version: 1, status: Negotiation.StatusAwaitingRequesterApproval,
+            alter: args =>
+            {
+                if (json is null)
+                    args.Remove(field);
+                else
+                    args[field] = JsonSerializer.Deserialize<JsonElement>(json);
+            });
+        Assert.Equal("INVALID_CALENDAR_ARGUMENTS", CancelNegotiationMcpTests.ReadCode(result));
+        repository.VerifyNoOtherCalls();
+    }
 
     [Theory]
     [InlineData(Revise, "policy_authorized", "missing-proof")]
@@ -71,7 +125,8 @@ public sealed class NegotiationOfferMcpTests
 
     internal static Task<WebApplication> StartAsync(INegotiationRepository repository, IBookingService? bookings = null) =>
         CancelNegotiationMcpTests.StartAsync(repository, tools:
-            [new NegotiationOfferTool(Revise), new NegotiationOfferTool(Accept), new NegotiationOfferTool(Decline),
+            [new NegotiationOfferTool(Start), new NegotiationOfferTool(Revise),
+                new NegotiationOfferTool(Accept), new NegotiationOfferTool(Decline),
                 new CancelNegotiationTool()], bookingService: bookings);
 
     internal static ProposeOfferRequest ProposedTerms()
@@ -83,9 +138,12 @@ public sealed class NegotiationOfferMcpTests
     internal static async Task<CallToolResult> CallAsync(WebApplication app, string operation, string id,
         string actor = "requester", string actionId = "action-1", int version = 2,
         string status = Negotiation.StatusCountered, string? authorization = "approved", string? invalid = null,
-        ProposeOfferRequest? terms = null, Action<Dictionary<string, object?>>? alter = null)
+        ProposeOfferRequest? terms = null, Action<Dictionary<string, object?>>? alter = null, DateTime? sendExpiry = null)
     {
-        var scope = operation switch { Revise => "revise", Accept => "accept", Decline => "decline", _ => "read" };
+        var scope = operation switch
+        {
+            Start => "send", Revise => "revise", Accept => "accept", Decline => "decline", _ => "read"
+        };
         var delegationClaims = new Dictionary<string, object>
         {
             ["sub"] = actor,
@@ -93,13 +151,19 @@ public sealed class NegotiationOfferMcpTests
         };
         if (invalid != "missing-action-id")
             delegationClaims["actionId"] = actionId;
-        var delegation = CancelNegotiationMcpTests.Sign(CancelNegotiationMcpTests.DelegationKey,
-            "ai-assistant-service", "calendar-delegation+jwt", delegationClaims);
+        var marketplace = invalid == "marketplace-token";
+        var delegation = CancelNegotiationMcpTests.Sign(
+            marketplace ? CancelNegotiationMcpTests.MarketplaceKey : CancelNegotiationMcpTests.DelegationKey,
+            marketplace ? "marketplace" : "ai-assistant-service", marketplace ? "JWT" : "calendar-delegation+jwt",
+            delegationClaims);
         var claims = new Dictionary<string, object>
         {
-            ["sub"] = actor, ["actionId"] = invalid == "wrong-action-id" ? "other-action" : actionId,
-            ["operation"] = invalid == "wrong-operation" ? Decline : operation, ["negotiationId"] = id,
-            ["expectedOfferVersion"] = version, ["expectedStatus"] = status
+            ["sub"] = invalid == "wrong-actor" ? "other" : actor,
+            ["actionId"] = invalid == "wrong-action-id" ? "other-action" : actionId,
+            ["operation"] = invalid == "wrong-operation" ? Decline : operation,
+            ["negotiationId"] = invalid == "wrong-id" ? "507f1f77bcf86cd799439012" : id,
+            ["expectedOfferVersion"] = invalid == "wrong-version" ? version + 1 : version,
+            ["expectedStatus"] = invalid == "wrong-status" ? Negotiation.StatusDraft : status
         };
         if (authorization is not null)
             claims["authorization"] = authorization;
@@ -107,7 +171,18 @@ public sealed class NegotiationOfferMcpTests
         {
             ["id"] = id, ["expectedOfferVersion"] = version, ["expectedStatus"] = status
         };
-        if (operation == Revise)
+        if (operation == Start)
+        {
+            var expiry = sendExpiry ?? ProposedTerms().ExpiresAtUtc;
+            arguments["expiresAtUtc"] = expiry;
+            if (invalid != "missing-terms")
+            {
+                var expiresAtUtc = invalid == "different-terms" ? expiry.AddMinutes(1) : expiry;
+                var canonicalJson = JsonSerializer.SerializeToUtf8Bytes(new { operation, id, version, status, expiresAtUtc });
+                claims["argumentFingerprint"] = Convert.ToHexString(SHA256.HashData(canonicalJson));
+            }
+        }
+        else if (operation == Revise)
         {
             terms ??= ProposedTerms();
             arguments["slotStartUtc"] = terms.SlotStartUtc;

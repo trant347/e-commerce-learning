@@ -458,6 +458,112 @@ namespace calendar_service.Tests
         }
 
         [MongoNegotiationFact]
+        public async Task InitialSend_AtomicallyMakesTheDraftVisibleAndReplaysWithoutChangingIt()
+        {
+            var repository = Repository();
+            var created = DateTime.UtcNow.Date.AddDays(-1);
+            var original = InitialNegotiation(status: Negotiation.StatusAwaitingRequesterApproval,
+                createdAtUtc: created, expiresAt: created.AddHours(1));
+            await repository.CreateAsync(original);
+            var slot = Assert.Single(original.Offers).SlotStart;
+            var expiry = slot.AddHours(-1);
+            var bookings = new Mock<IBookingService>(MockBehavior.Strict);
+            var bothReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var ready = 0;
+            bookings.Setup(b => b.GetOccupiedBookingsAsync(original.TaskMasterId, slot, slot.AddHours(3),
+                    It.IsAny<CancellationToken>()))
+                .Returns(async (string _, DateTime _, DateTime _, CancellationToken token) =>
+                {
+                    if (Interlocked.Increment(ref ready) == 2)
+                        bothReady.SetResult();
+                    await bothReady.Task.WaitAsync(token);
+                    return new List<Booking>();
+                });
+            await using var app = await NegotiationOfferMcpTests.StartAsync(repository, bookings.Object);
+            Assert.Empty(await repository.ListForTaskMasterAsync(original.TaskMasterUsername));
+            Assert.Null(await repository.GetForTaskMasterAsync(original.Id, original.TaskMasterUsername));
+            var responses = await Task.WhenAll(Call(), Call());
+            var result = responses[0].StructuredContent!.Value;
+            Assert.All(responses, response =>
+            {
+                Assert.NotEqual(true, response.IsError);
+                Assert.Equal(result.GetRawText(), response.StructuredContent!.Value.GetRawText());
+            });
+            Assert.Equal(Negotiation.StatusOffered, result.GetProperty("status").GetString());
+            Assert.Equal(1, result.GetProperty("currentOfferVersion").GetInt32());
+            var inbox = Assert.Single(await repository.ListForTaskMasterAsync(original.TaskMasterUsername));
+            Assert.Equal(original.Id, inbox.Id);
+            var sent = Assert.IsType<Negotiation>(await repository.GetForTaskMasterAsync(original.Id, original.TaskMasterUsername));
+            Assert.Equal(sent.UpdatedAt, sent.FirstSentAtUtc);
+            Assert.Equal(expiry, sent.ExpiresAt);
+            Assert.Equal(original.CurrentOfferId, sent.CurrentOfferId);
+            Assert.Equal(Assert.Single(original.Offers), Assert.Single(sent.Offers));
+            Assert.Null(sent.BookingId);
+            var receipt = Assert.Single(sent.ActionReceipts!);
+            Assert.Equal(sent.UpdatedAt, receipt.Result.UpdatedAtUtc);
+
+            var before = await RawAsync(original.Id);
+            var replay = await Call(alter: args =>
+                args["expiresAtUtc"] = new DateTimeOffset(expiry).ToOffset(TimeSpan.FromHours(-5)));
+            Assert.NotEqual(true, replay.IsError);
+            Assert.Equal(result.GetRawText(), replay.StructuredContent!.Value.GetRawText());
+            Assert.Equal("ACTION_ID_REUSED", CancelNegotiationMcpTests.ReadCode(await Call(expiry.AddMinutes(1))));
+            Assert.Equal("UNAUTHORIZED", CancelNegotiationMcpTests.ReadCode(await Call(invalid: "expired-proof")));
+            Assert.Equal(before, await RawAsync(original.Id));
+            bookings.Verify(b => b.GetOccupiedBookingsAsync(original.TaskMasterId, slot, slot.AddHours(3),
+                It.IsAny<CancellationToken>()), Times.Exactly(2));
+
+            Task<ModelContextProtocol.Protocol.CallToolResult> Call(DateTime? newExpiry = null, string? invalid = null,
+                Action<Dictionary<string, object?>>? alter = null) =>
+                NegotiationOfferMcpTests.CallAsync(app, NegotiationOfferMcpTests.Start, original.Id,
+                    version: 1, status: original.Status, invalid: invalid, alter: alter, sendExpiry: newExpiry ?? expiry);
+        }
+
+        [MongoNegotiationFact]
+        public async Task InitialSend_RejectsWrongOwnerStaleStateInvalidExpiryAndOccupiedSlot()
+        {
+            var repository = Repository();
+            var original = InitialNegotiation(status: Negotiation.StatusAwaitingRequesterApproval,
+                createdAtUtc: DateTime.UtcNow.Date);
+            await repository.CreateAsync(original);
+            var draft = InitialNegotiation(status: Negotiation.StatusDraft, createdAtUtc: DateTime.UtcNow.Date);
+            await repository.CreateAsync(draft);
+            var originalBefore = await RawAsync(original.Id);
+            var draftBefore = await RawAsync(draft.Id);
+            var slot = Assert.Single(original.Offers).SlotStart;
+            var bookings = new Mock<IBookingService>(MockBehavior.Strict);
+            bookings.Setup(b => b.GetOccupiedBookingsAsync(original.TaskMasterId, slot, slot.AddHours(3),
+                    It.IsAny<CancellationToken>()))
+                .ReturnsAsync(new List<Booking> { new() });
+            await using var app = await NegotiationOfferMcpTests.StartAsync(repository, bookings.Object);
+
+            foreach (var actor in new[] { original.TaskMasterUsername, "other", "Requester" })
+                Assert.Equal("NEGOTIATION_NOT_FOUND", CancelNegotiationMcpTests.ReadCode(await Call(actor: actor)));
+            foreach (var stale in new[] { await Call(version: 2), await Call(status: Negotiation.StatusDraft) })
+            {
+                Assert.Equal("NEGOTIATION_VERSION_CONFLICT", CancelNegotiationMcpTests.ReadCode(stale));
+                Assert.Equal(1, stale.StructuredContent!.Value.GetProperty("currentVersion").GetInt32());
+                Assert.Equal(original.Status, stale.StructuredContent.Value.GetProperty("currentStatus").GetString());
+            }
+            Assert.Equal("INVALID_NEGOTIATION_TRANSITION", CancelNegotiationMcpTests.ReadCode(
+                await Call(id: draft.Id, status: draft.Status)));
+            foreach (var invalidExpiry in new[] { slot.AddMinutes(1), DateTime.UtcNow.Date.AddDays(-1) })
+                Assert.Equal("INVALID_CALENDAR_ARGUMENTS", CancelNegotiationMcpTests.ReadCode(
+                    await Call(expiry: invalidExpiry)));
+            Assert.Equal("SLOT_UNAVAILABLE", CancelNegotiationMcpTests.ReadCode(await Call()));
+            Assert.Empty(await repository.ListForTaskMasterAsync(original.TaskMasterUsername));
+            Assert.Equal(originalBefore, await RawAsync(original.Id));
+            Assert.Equal(draftBefore, await RawAsync(draft.Id));
+            bookings.Verify(b => b.GetOccupiedBookingsAsync(original.TaskMasterId, slot, slot.AddHours(3),
+                It.IsAny<CancellationToken>()), Times.Once);
+
+            Task<ModelContextProtocol.Protocol.CallToolResult> Call(string actor = "requester", int version = 1,
+                string? status = null, string? id = null, DateTime? expiry = null) =>
+                NegotiationOfferMcpTests.CallAsync(app, NegotiationOfferMcpTests.Start, id ?? original.Id,
+                    actor: actor, version: version, status: status ?? original.Status, sendExpiry: expiry ?? slot.AddHours(-1));
+        }
+
+        [MongoNegotiationFact]
         public async Task OfferActions_CommitAndReplayOnlyTheOriginalAuthorizedResult()
         {
             var repository = Repository();

@@ -443,10 +443,9 @@ slot, 1-24 hours, a positive two-decimal rate, `USD`, an optional message of at
 most 1,000 characters, and a future UTC expiration no later than the slot start.
 Creation rejects slots occupied by accepted, in-progress, implemented, or
 completed bookings, but pending bookings and other negotiations do not block it
-and nothing is reserved. Reads require an exact requester or TaskMaster match. Calendar-service currently cannot verify human
-approval for `SendOffer` because the delegated agent acts as the requester.
-AH-09 must require an approval-bound scope or claim for sending; requester
-identity alone is not approval evidence.
+and nothing is reserved. Reads require an exact requester or TaskMaster match.
+The AH-09 `start_negotiation` handler verifies separate signed approval for
+`SendOffer` (§11.2); requester identity alone is not approval evidence.
 
 The TaskMaster counters an `OFFERED` negotiation and the requester revises a
 `COUNTERED` one. Each proposal uses the caller's trusted identity and expected
@@ -619,7 +618,7 @@ change.
 
 | Tool | Purpose | Approval |
 |---|---|---|
-| `start_negotiation` | Send the initial approved offer | Required by default |
+| `start_negotiation` | Send the initial approved offer | Explicit approval required |
 | `revise_negotiation_offer` | Send a requester counteroffer | Policy-controlled |
 | `accept_counteroffer` | Accept the TaskMaster's current terms | Always required in v1 |
 | `decline_counteroffer` | Decline current terms | Required unless pre-authorized |
@@ -628,15 +627,29 @@ change.
 
 TaskMaster actions use authenticated REST/UI endpoints in v1, not agent tools. Separately authorized TaskMaster tools are a future extension. The requester agent must never call a tool as the TaskMaster.
 
-The requester offer handlers require `calendar:negotiations:revise`,
-`:accept`, or `:decline` (under the same `calendar:negotiations` prefix) in the
+The requester offer handlers require `calendar:negotiations:send`,
+`:revise`, `:accept`, or `:decline` (under the same `calendar:negotiations` prefix) in the
 signed delegation. A separate `Calendar-Action-Approval` assertion from the
 approval issuer binds the authenticated actor, stable action ID, tool name,
 negotiation ID, expected version, expected status, and expiration. It carries
 `authorization: "approved"` for explicit approval. Only revise also accepts
 `"policy_authorized"`; only decline also accepts `"pre_authorized"`. These
 decisions come from the trusted issuer, never the model or the delegation
-credential alone. All three tools require a current `COUNTERED` offer.
+credential alone. Revise, accept, and decline require a current `COUNTERED` offer.
+
+`start_negotiation` takes only `id`, `expectedOfferVersion`,
+`expectedStatus`, and `expiresAtUtc`. It sends an existing
+`AWAITING_REQUESTER_APPROVAL` negotiation; the ID and expected version bind
+the immutable existing offer terms and stored TaskMaster. Its proof must
+explicitly say `"approved"` and bind `argumentFingerprint`: uppercase hex
+SHA-256 of the UTF-8 JSON object serialized with default `System.Text.Json`
+settings, with fields `operation` (`"start_negotiation"`), `id`, `version`,
+`status`, and `expiresAtUtc` in that order. The supplied expiry needs an
+explicit timezone and is normalized to UTC at millisecond precision. It must
+be in the future and no later than the stored slot start, even if the draft's
+previous expiry has already passed. Send rechecks slot availability, then
+commits `OFFERED`, the first-send marker, refreshed expiry, and the action
+receipt together. It neither appends an offer nor creates a booking.
 
 For revise, the assertion also binds `argumentFingerprint`: uppercase hex
 SHA-256 of the object serialized with default `System.Text.Json` settings, with
@@ -649,7 +662,7 @@ and the timestamps require explicit offsets. The slot must land on a UTC hour;
 expiry must be representable at MongoDB's millisecond precision. A proof for
 one rate or slot does not authorize a different one.
 
-These three handlers are fixture-only until the trusted policy and approval flow
+These four handlers are fixture-only until the trusted policy and approval flow
 can issue and dispatch the authorization (AH-16). Accepting a counteroffer
 records `AGREED`; it does not create a booking.
 
@@ -1218,8 +1231,8 @@ expected status, and an unset send marker. A losing write cannot stamp it.
 Never set it on request-approval or revise, and never overwrite or clear it
 on any later transition. It records that the offer crossed the send boundary, not that
 a notification arrived or that the TaskMaster read it; the stamp is not
-approval proof. Approval-bound authorization for send remains separate
-(§9.2 and AH-09).
+approval proof. The separate AH-09 MCP path records these same fields and the
+action receipt in one conditional write after verifying approval (§11.2).
 
 **Legacy policy:** Fail closed when positive send evidence is absent or
 unknown, even for an apparently sent record. Do not synthesize stamps from

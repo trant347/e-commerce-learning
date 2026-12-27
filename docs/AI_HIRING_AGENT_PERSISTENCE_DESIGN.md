@@ -90,6 +90,16 @@ is saved. A replay requires fresh matching authorization and returns the
 original receipt, not the negotiation's latest state. Cross-tool reuse of an
 actor's action ID fails even when the operation targets the same record.
 
+The initial approved send also uses the shared receipt index. Its conditional
+update checks exact requester, expected version, `AWAITING_REQUESTER_APPROVAL`,
+an unset `FirstSentAtUtc`, and that both authorization and the approved fresh
+expiry are still current. The previous draft expiry does not gate the send.
+The update commits `OFFERED`, `FirstSentAtUtc`, `UpdatedAt`, the authoritative
+aggregate `ExpiresAt`, and the receipt without modifying the offer history.
+A matching replay returns the receipt without rewriting the send marker or
+expiry. The fingerprint binds the tool, canonical ID, expected version/status,
+and normalized fresh expiry.
+
 Generate candidate event/offer IDs once per logical attempt and reuse them on
 driver retries. After a successful but unacknowledged write, resolve the receipt
 before attempting another transition. When no idempotency key exists, a stale

@@ -248,7 +248,7 @@ namespace calendar_service.Services.Implementation
 
             var now = timeProvider.GetUtcNow();
             EnsureApprovalCurrent(expiresAt);
-            var transition = EvaluateCounteroffer(negotiation, now.UtcDateTime);
+            var transition = EvaluateAction(negotiation, now.UtcDateTime);
             OfferRevision? revision = null;
             if (authorization.Offer is { } offer)
             {
@@ -267,8 +267,10 @@ namespace calendar_service.Services.Implementation
             EnsureApprovalCurrent(expiresAt);
             var result = new NegotiationActionResult(id, revision?.Version ?? version,
                 transition.NewStatus, DateTimeOffset.FromUnixTimeMilliseconds(now.ToUnixTimeMilliseconds()).UtcDateTime);
-            committed = await repository.TryCommitAuthorizedOfferActionAsync(
-                actor, version, expiresAt, new NegotiationActionReceipt(key, fingerprint, result), revision, cancellationToken);
+            var receipt = new NegotiationActionReceipt(key, fingerprint, result);
+            committed = authorization.SentOfferExpiresAtUtc is { } sendExpiry
+                ? await repository.TryCommitApprovedSendAsync(actor, version, expiresAt, sendExpiry, receipt, cancellationToken)
+                : await repository.TryCommitAuthorizedOfferActionAsync(actor, version, expiresAt, receipt, revision, cancellationToken);
             if (committed is not null)
                 return ResolveReceipt(id, expiresAt, fingerprint, committed);
 
@@ -279,19 +281,24 @@ namespace calendar_service.Services.Implementation
 
             EnsureApprovalCurrent(expiresAt);
             var retryNow = timeProvider.GetUtcNow().UtcDateTime;
-            EvaluateCounteroffer(latest, retryNow);
+            EvaluateAction(latest, retryNow);
             if (revision is not null && revision.ExpiresAt <= retryNow)
                 throw new NegotiationDomainException(NegotiationError.OfferExpired, "The replacement offer has expired.");
             throw new NegotiationDomainException(NegotiationError.StaleWrite,
                 "The negotiation changed before this action was saved.", latest.CurrentOfferVersion, latest.Status);
 
-            NegotiationTransition EvaluateCounteroffer(Negotiation current, DateTime utcNow)
+            NegotiationTransition EvaluateAction(Negotiation current, DateTime utcNow)
             {
-                if (current.CurrentOfferVersion == version && current.Status == status
+                if (authorization.Action != NegotiationAction.SendOffer
+                    && current.CurrentOfferVersion == version && current.Status == status
                     && current.Status != Negotiation.StatusCountered)
                     throw new NegotiationDomainException(NegotiationError.InvalidTransition,
                         "Only a TaskMaster counteroffer can be answered with this action.");
-                return NegotiationTransitionRules.Evaluate(current, authorization.Action, actor, version, status, utcNow);
+                var evaluated = NegotiationTransitionRules.Evaluate(current, authorization.Action, actor, version, status, utcNow);
+                if (authorization.SentOfferExpiresAtUtc is { } expiry
+                    && (expiry <= utcNow || expiry > GetCurrentOffer(current).SlotStart))
+                    throw Invalid("Offer expiration must be in the future and no later than the slot start.");
+                return evaluated;
             }
         }
 

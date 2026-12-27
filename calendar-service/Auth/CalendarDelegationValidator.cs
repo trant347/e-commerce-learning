@@ -78,7 +78,7 @@ public sealed class CalendarDelegationValidator
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(requiredScope);
         if (requiredScope is ApprovedCancellation.Scope or AuthorizedOfferAction.ReviseScope
-            or AuthorizedOfferAction.AcceptScope or AuthorizedOfferAction.DeclineScope
+            or AuthorizedOfferAction.AcceptScope or AuthorizedOfferAction.DeclineScope or AuthorizedOfferAction.SendScope
             || ValidateDelegation(request, requiredScope) is not { } delegation)
             return null;
 
@@ -102,10 +102,12 @@ public sealed class CalendarDelegationValidator
 
     internal AuthorizedOfferAction? ValidateOfferAction(
         HttpRequest request, string operation, string id, int expectedVersion, string expectedStatus,
-        ProposeOfferRequest? offer)
+        ProposeOfferRequest? offer, DateTime? sentOfferExpiresAtUtc)
     {
         var (scope, action, policyAuthorization) = operation switch
         {
+            AuthorizedOfferAction.Start when sentOfferExpiresAtUtc is not null =>
+                (AuthorizedOfferAction.SendScope, NegotiationAction.SendOffer, null),
             AuthorizedOfferAction.Revise when offer is not null =>
                 (AuthorizedOfferAction.ReviseScope, NegotiationAction.ReviseOffer, "policy_authorized"),
             AuthorizedOfferAction.Accept when offer is null =>
@@ -120,12 +122,15 @@ public sealed class CalendarDelegationValidator
             || (authorization != "approved" && authorization != policyAuthorization))
             return null;
 
-        var fingerprint = AuthorizedOfferAction.FingerprintFor(operation, id, expectedVersion, expectedStatus, offer);
-        if (offer is not null && OneString(proof.Principal, "argumentFingerprint") != fingerprint)
+        var fingerprint = sentOfferExpiresAtUtc is { } sendExpiry
+            ? AuthorizedOfferAction.StartFingerprintFor(id, expectedVersion, expectedStatus, sendExpiry)
+            : AuthorizedOfferAction.FingerprintFor(operation, id, expectedVersion, expectedStatus, offer);
+        if ((offer is not null || sentOfferExpiresAtUtc is not null)
+            && OneString(proof.Principal, "argumentFingerprint") != fingerprint)
             return null;
 
         return new AuthorizedOfferAction(proof.Actor, proof.ActionId, id, expectedVersion, expectedStatus,
-            proof.ExpiresAt, action, offer, fingerprint);
+            proof.ExpiresAt, action, offer, fingerprint, sentOfferExpiresAtUtc);
     }
 
     private (string Actor, string ActionId, ClaimsPrincipal Principal, DateTime ExpiresAt)? ValidateActionProof(
