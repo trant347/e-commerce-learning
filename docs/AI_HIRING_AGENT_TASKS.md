@@ -428,7 +428,7 @@ non-owners and unsent records. A second owner tab changed the status
 without changing the offer version; the stale tab received `409`, reloaded
 the current status, and did not retry the action.
 
-### [ ] AH-09 - Expose negotiation MCP tools
+### [x] AH-09 - Expose negotiation MCP tools
 
 The approved cancellation handler is exercised through an isolated calendar MCP
 fixture, not registered in the production calendar server or assistant tool
