@@ -148,7 +148,7 @@ namespace calendar_service.Mcp
         private CalendarDelegatedActor? GetActor(string scope) =>
             http.HttpContext is { } context ? validator.Validate(context.Request, scope) : null;
 
-        private static bool TryParseUtc(string? value, out DateTime utc)
+        internal static bool TryParseUtc(string? value, out DateTime utc)
         {
             utc = default;
             if (value is not { Length: >= 17 and <= 33 })

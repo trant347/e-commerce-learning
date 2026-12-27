@@ -440,6 +440,11 @@ No application endpoint or ordinary chat execution can issue that approval or
 dispatch cancellation. Production issuance, registration, and dispatch depend
 on AH-16.
 
+The requester revise, accept, and decline handlers also run only in an
+isolated calendar MCP fixture. Each requires operation-specific delegation and
+an independently signed authorization for the exact action and expected state.
+Ordinary chat neither advertises nor dispatches these handlers.
+
 **Estimate:** 1-2 weeks  
 **Dependencies:** AH-02, AH-03, AH-06  
 **Primary services:** `calendar-service`, `ai-assistant-service`

@@ -70,6 +70,9 @@ namespace calendar_service.Services.Contracts
         Task<NegotiationActionResult> CancelApprovedAsync(
             ApprovedCancellation approval, CancellationToken cancellationToken);
 
+        Task<NegotiationActionResult> ApplyAuthorizedOfferActionAsync(
+            AuthorizedOfferAction authorization, CancellationToken cancellationToken);
+
         /// <summary>
         /// System-only: marks an open negotiation EXPIRED if it is still at the expected version and status
         /// and due at the UTC cutoff. Not exposed to participants.

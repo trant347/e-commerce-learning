@@ -132,21 +132,28 @@ namespace calendar_service.Services.Implementation
             var transition = NegotiationTransitionRules.Evaluate(
                 negotiation, action, caller, expectedOfferVersion, expectedStatus, now);
 
-            var current = negotiation.Offers.FirstOrDefault(o => o.OfferId == negotiation.CurrentOfferId)
-                ?? throw new InvalidOperationException($"Negotiation '{negotiation.Id}' has no current offer.");
+            var offer = await PrepareRevisionAsync(negotiation, request, transition, proposedBy, message, now,
+                cancellationToken);
+            var updated = await repository.TryAppendOfferAsync(
+                negotiation.Id, expectedOfferVersion, expectedStatus, offer, transition.NewStatus, cancellationToken);
+            return updated ?? await ThrowLostRaceAsync(negotiation.Id, cancellationToken);
+        }
+
+        private async Task<OfferRevision> PrepareRevisionAsync(
+            Negotiation negotiation, ProposeOfferRequest request, NegotiationTransition transition,
+            string proposedBy, string? message, DateTime now, CancellationToken cancellationToken)
+        {
+            var current = GetCurrentOffer(negotiation);
             if (!string.Equals(request.Currency, current.Currency, StringComparison.Ordinal))
                 throw Invalid("A revision cannot change the negotiation currency.");
 
-            // Pending direct bookings and other open negotiations do not occupy the slot.
-            var occupied = await bookings.GetOccupiedBookingsAsync(
-                negotiation.TaskMasterId, request.SlotStartUtc, request.SlotStartUtc.AddHours(request.DurationHours),
+            await EnsureSlotAvailableAsync(negotiation, request.SlotStartUtc, request.DurationHours, transition,
                 cancellationToken);
-            transition.EnsureSlotAvailable(occupied.Count == 0);
 
-            var offer = new OfferRevision
+            return new OfferRevision
             {
                 OfferId = Guid.NewGuid().ToString(),
-                Version = expectedOfferVersion + 1,
+                Version = negotiation.CurrentOfferVersion + 1,
                 ProposedBy = proposedBy,
                 SlotStart = request.SlotStartUtc,
                 DurationHours = request.DurationHours,
@@ -156,9 +163,6 @@ namespace calendar_service.Services.Implementation
                 CreatedAt = now,
                 ExpiresAt = request.ExpiresAtUtc
             };
-            var updated = await repository.TryAppendOfferAsync(
-                negotiation.Id, expectedOfferVersion, expectedStatus, offer, transition.NewStatus, cancellationToken);
-            return updated ?? await ThrowLostRaceAsync(negotiation.Id, cancellationToken);
         }
 
         public Task<Negotiation> RequestApprovalAsync(
@@ -194,8 +198,8 @@ namespace calendar_service.Services.Implementation
         public async Task<NegotiationActionResult> CancelApprovedAsync(
             ApprovedCancellation approval, CancellationToken cancellationToken)
         {
-            EnsureApprovalCurrent(approval);
-            var negotiation = await LoadOwnedNegotiationAsync(approval, cancellationToken);
+            EnsureApprovalCurrent(approval.ExpiresAtUtc);
+            var negotiation = await LoadOwnedNegotiationAsync(approval.NegotiationId, approval.Actor, cancellationToken);
             // The action ID cannot contain ':', so the last separator unambiguously scopes it to the actor.
             var key = $"{approval.Actor}:{approval.ActionId}";
             var fingerprint = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
@@ -203,9 +207,9 @@ namespace calendar_service.Services.Implementation
                     version = approval.ExpectedOfferVersion, status = approval.ExpectedStatus })));
             var committed = await repository.GetActionReceiptAsync(key, cancellationToken);
             if (committed is not null)
-                return ResolveReceipt(approval, fingerprint, committed);
+                return ResolveReceipt(approval.NegotiationId, approval.ExpiresAtUtc, fingerprint, committed);
 
-            EnsureApprovalCurrent(approval);
+            EnsureApprovalCurrent(approval.ExpiresAtUtc);
             var now = timeProvider.GetUtcNow();
             var transition = NegotiationTransitionRules.Evaluate(negotiation, NegotiationAction.Cancel, approval.Actor,
                 approval.ExpectedOfferVersion, approval.ExpectedStatus, now.UtcDateTime);
@@ -215,39 +219,100 @@ namespace calendar_service.Services.Implementation
                 approval.Actor, approval.ExpectedOfferVersion, approval.ExpectedStatus, approval.ExpiresAtUtc,
                 new NegotiationActionReceipt(key, fingerprint, result), cancellationToken);
             if (committed is not null)
-                return ResolveReceipt(approval, fingerprint, committed);
+                return ResolveReceipt(approval.NegotiationId, approval.ExpiresAtUtc, fingerprint, committed);
 
-            var latest = await LoadOwnedNegotiationAsync(approval, cancellationToken);
+            var latest = await LoadOwnedNegotiationAsync(approval.NegotiationId, approval.Actor, cancellationToken);
             committed = await repository.GetActionReceiptAsync(key, cancellationToken);
             if (committed is not null)
-                return ResolveReceipt(approval, fingerprint, committed);
+                return ResolveReceipt(approval.NegotiationId, approval.ExpiresAtUtc, fingerprint, committed);
 
-            EnsureApprovalCurrent(approval);
+            EnsureApprovalCurrent(approval.ExpiresAtUtc);
             NegotiationTransitionRules.Evaluate(latest, NegotiationAction.Cancel, approval.Actor,
                 approval.ExpectedOfferVersion, approval.ExpectedStatus, timeProvider.GetUtcNow().UtcDateTime);
             throw new NegotiationDomainException(NegotiationError.StaleWrite,
                 "The negotiation changed before this action was saved.", latest.CurrentOfferVersion, latest.Status);
         }
 
+        public async Task<NegotiationActionResult> ApplyAuthorizedOfferActionAsync(
+            AuthorizedOfferAction authorization, CancellationToken cancellationToken)
+        {
+            var (actor, id, version, status, expiresAt, fingerprint) = (authorization.Actor,
+                authorization.NegotiationId, authorization.ExpectedOfferVersion, authorization.ExpectedStatus,
+                authorization.ExpiresAtUtc, authorization.Fingerprint);
+            EnsureApprovalCurrent(expiresAt);
+            var negotiation = await LoadOwnedNegotiationAsync(id, actor, cancellationToken);
+            var key = $"{actor}:{authorization.ActionId}";
+            var committed = await repository.GetActionReceiptAsync(key, cancellationToken);
+            if (committed is not null)
+                return ResolveReceipt(id, expiresAt, fingerprint, committed);
+
+            var now = timeProvider.GetUtcNow();
+            EnsureApprovalCurrent(expiresAt);
+            var transition = EvaluateCounteroffer(negotiation, now.UtcDateTime);
+            OfferRevision? revision = null;
+            if (authorization.Offer is { } offer)
+            {
+                var message = ValidateTerms(offer.SlotStartUtc, offer.DurationHours, offer.RatePerHour,
+                    offer.Currency, offer.ExpiresAtUtc, offer.Message, now.UtcDateTime);
+                revision = await PrepareRevisionAsync(negotiation, offer, transition,
+                    OfferRevision.ProposedByRequester, message, now.UtcDateTime, cancellationToken);
+            }
+            else if (transition.RequiresAvailabilityCheck)
+            {
+                var current = GetCurrentOffer(negotiation);
+                await EnsureSlotAvailableAsync(negotiation, current.SlotStart, current.DurationHours, transition,
+                    cancellationToken);
+            }
+
+            EnsureApprovalCurrent(expiresAt);
+            var result = new NegotiationActionResult(id, revision?.Version ?? version,
+                transition.NewStatus, DateTimeOffset.FromUnixTimeMilliseconds(now.ToUnixTimeMilliseconds()).UtcDateTime);
+            committed = await repository.TryCommitAuthorizedOfferActionAsync(
+                actor, version, expiresAt, new NegotiationActionReceipt(key, fingerprint, result), revision, cancellationToken);
+            if (committed is not null)
+                return ResolveReceipt(id, expiresAt, fingerprint, committed);
+
+            var latest = await LoadOwnedNegotiationAsync(id, actor, cancellationToken);
+            committed = await repository.GetActionReceiptAsync(key, cancellationToken);
+            if (committed is not null)
+                return ResolveReceipt(id, expiresAt, fingerprint, committed);
+
+            EnsureApprovalCurrent(expiresAt);
+            var retryNow = timeProvider.GetUtcNow().UtcDateTime;
+            EvaluateCounteroffer(latest, retryNow);
+            if (revision is not null && revision.ExpiresAt <= retryNow)
+                throw new NegotiationDomainException(NegotiationError.OfferExpired, "The replacement offer has expired.");
+            throw new NegotiationDomainException(NegotiationError.StaleWrite,
+                "The negotiation changed before this action was saved.", latest.CurrentOfferVersion, latest.Status);
+
+            NegotiationTransition EvaluateCounteroffer(Negotiation current, DateTime utcNow)
+            {
+                if (current.CurrentOfferVersion == version && current.Status == status
+                    && current.Status != Negotiation.StatusCountered)
+                    throw new NegotiationDomainException(NegotiationError.InvalidTransition,
+                        "Only a TaskMaster counteroffer can be answered with this action.");
+                return NegotiationTransitionRules.Evaluate(current, authorization.Action, actor, version, status, utcNow);
+            }
+        }
+
         private async Task<Negotiation> LoadOwnedNegotiationAsync(
-            ApprovedCancellation approval, CancellationToken cancellationToken) =>
-            await repository.GetRequesterNegotiationForActionAsync(
-                approval.NegotiationId, approval.Actor, cancellationToken)
+            string id, string actor, CancellationToken cancellationToken) =>
+            await repository.GetRequesterNegotiationForActionAsync(id, actor, cancellationToken)
             ?? throw new NegotiationDomainException(NegotiationError.NotFound, "Negotiation could not be found.");
 
         private NegotiationActionResult ResolveReceipt(
-            ApprovedCancellation approval, string fingerprint, NegotiationActionReceipt receipt)
+            string id, DateTime expiresAtUtc, string fingerprint, NegotiationActionReceipt receipt)
         {
-            EnsureApprovalCurrent(approval);
-            if (receipt.ArgumentFingerprint != fingerprint || receipt.Result.NegotiationId != approval.NegotiationId)
+            EnsureApprovalCurrent(expiresAtUtc);
+            if (receipt.ArgumentFingerprint != fingerprint || receipt.Result.NegotiationId != id)
                 throw new NegotiationDomainException(NegotiationError.ActionIdReused,
                     "This action ID was already used with different arguments.");
             return receipt.Result;
         }
 
-        private void EnsureApprovalCurrent(ApprovedCancellation approval)
+        private void EnsureApprovalCurrent(DateTime expiresAtUtc)
         {
-            if (approval.ExpiresAtUtc <= timeProvider.GetUtcNow().UtcDateTime)
+            if (expiresAtUtc <= timeProvider.GetUtcNow().UtcDateTime)
                 throw new NegotiationDomainException(NegotiationError.ApprovalExpired, "The action approval has expired.");
         }
 
@@ -285,19 +350,13 @@ namespace calendar_service.Services.Implementation
             var transition = NegotiationTransitionRules.Evaluate(
                 negotiation, action, caller, expectedOfferVersion, expectedStatus, now);
 
-            var current = negotiation.Offers.FirstOrDefault(o => o.OfferId == negotiation.CurrentOfferId)
-                ?? throw new InvalidOperationException($"Negotiation '{negotiation.Id}' has no current offer.");
+            var current = GetCurrentOffer(negotiation);
             if (transition.ResetsExpiration && newExpiresAtUtc > current.SlotStart)
                 throw Invalid("Offer expiration must be no later than the slot start.");
 
             if (transition.RequiresAvailabilityCheck)
-            {
-                // Checked without reserving: pending bookings and other negotiations do not occupy the slot.
-                var occupied = await bookings.GetOccupiedBookingsAsync(
-                    negotiation.TaskMasterId, current.SlotStart, current.SlotStart.AddHours(current.DurationHours),
+                await EnsureSlotAvailableAsync(negotiation, current.SlotStart, current.DurationHours, transition,
                     cancellationToken);
-                transition.EnsureSlotAvailable(occupied.Count == 0);
-            }
 
             var updated = transition.ResetsExpiration
                 ? await repository.TryMarkSentAsync(
@@ -305,6 +364,20 @@ namespace calendar_service.Services.Implementation
                 : await repository.TryUpdateStatusAsync(
                     negotiation.Id, expectedOfferVersion, expectedStatus, transition.NewStatus, cancellationToken);
             return updated ?? await ThrowLostRaceAsync(negotiation.Id, cancellationToken);
+        }
+
+        private static OfferRevision GetCurrentOffer(Negotiation negotiation) =>
+            negotiation.Offers.FirstOrDefault(o => o.OfferId == negotiation.CurrentOfferId)
+                ?? throw new InvalidOperationException($"Negotiation '{negotiation.Id}' has no current offer.");
+
+        private async Task EnsureSlotAvailableAsync(
+            Negotiation negotiation, DateTime slotStart, int durationHours, NegotiationTransition transition,
+            CancellationToken cancellationToken)
+        {
+            // Checked without reserving: pending bookings and other negotiations do not occupy the slot.
+            var occupied = await bookings.GetOccupiedBookingsAsync(
+                negotiation.TaskMasterId, slotStart, slotStart.AddHours(durationHours), cancellationToken);
+            transition.EnsureSlotAvailable(occupied.Count == 0);
         }
 
         /// <summary>The caller already passed participant authorization; participants are immutable, so it may see the winning state.</summary>

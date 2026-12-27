@@ -8,7 +8,12 @@ internal static class CalendarDelegationPolicy
     internal const string BookingsAdminReadScope = "calendar:bookings:read:admin";
     internal const string AvailabilityReadScope = "calendar:availability:read";
     internal const string NegotiationsReadScope = "calendar:negotiations:read";
-    internal const string CancelNegotiationTool = "cancel_negotiation";
+    private static readonly HashSet<string> ApprovalGatedTools = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "cancel_negotiation", "revise_negotiation_offer", "accept_counteroffer", "decline_counteroffer"
+    };
+
+    internal static bool IsApprovalGatedTool(string toolName) => ApprovalGatedTools.Contains(toolName);
 
     internal static string? RequiredScope(string toolName) =>
         toolName switch

@@ -2,6 +2,8 @@ using System.IdentityModel.Tokens.Jwt;
 using System.Net.Http.Headers;
 using System.Security.Claims;
 using System.Text;
+using calendar_service.Services;
+using calendar_service.Services.Contracts;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
 
@@ -75,7 +77,8 @@ public sealed class CalendarDelegationValidator
     public CalendarDelegatedActor? Validate(HttpRequest request, string requiredScope)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(requiredScope);
-        if (requiredScope == ApprovedCancellation.Scope
+        if (requiredScope is ApprovedCancellation.Scope or AuthorizedOfferAction.ReviseScope
+            or AuthorizedOfferAction.AcceptScope or AuthorizedOfferAction.DeclineScope
             || ValidateDelegation(request, requiredScope) is not { } delegation)
             return null;
 
@@ -90,8 +93,46 @@ public sealed class CalendarDelegationValidator
     internal ApprovedCancellation? ValidateCancellation(
         HttpRequest request, string id, int expectedVersion, string expectedStatus)
     {
+        var proof = ValidateActionProof(request, ApprovedCancellation.Scope, ApprovedCancellation.Operation,
+            id, expectedVersion, expectedStatus);
+        return proof is { } trusted
+            ? new ApprovedCancellation(trusted.Actor, trusted.ActionId, id, expectedVersion, expectedStatus, trusted.ExpiresAt)
+            : null;
+    }
+
+    internal AuthorizedOfferAction? ValidateOfferAction(
+        HttpRequest request, string operation, string id, int expectedVersion, string expectedStatus,
+        ProposeOfferRequest? offer)
+    {
+        var (scope, action, policyAuthorization) = operation switch
+        {
+            AuthorizedOfferAction.Revise when offer is not null =>
+                (AuthorizedOfferAction.ReviseScope, NegotiationAction.ReviseOffer, "policy_authorized"),
+            AuthorizedOfferAction.Accept when offer is null =>
+                (AuthorizedOfferAction.AcceptScope, NegotiationAction.Accept, null),
+            AuthorizedOfferAction.Decline when offer is null =>
+                (AuthorizedOfferAction.DeclineScope, NegotiationAction.Decline, "pre_authorized"),
+            _ => throw new ArgumentException("Invalid offer action or terms.", nameof(operation))
+        };
+
+        if (ValidateActionProof(request, scope, operation, id, expectedVersion, expectedStatus) is not { } proof
+            || OneString(proof.Principal, "authorization") is not { } authorization
+            || (authorization != "approved" && authorization != policyAuthorization))
+            return null;
+
+        var fingerprint = AuthorizedOfferAction.FingerprintFor(operation, id, expectedVersion, expectedStatus, offer);
+        if (offer is not null && OneString(proof.Principal, "argumentFingerprint") != fingerprint)
+            return null;
+
+        return new AuthorizedOfferAction(proof.Actor, proof.ActionId, id, expectedVersion, expectedStatus,
+            proof.ExpiresAt, action, offer, fingerprint);
+    }
+
+    private (string Actor, string ActionId, ClaimsPrincipal Principal, DateTime ExpiresAt)? ValidateActionProof(
+        HttpRequest request, string scope, string operation, string id, int expectedVersion, string expectedStatus)
+    {
         if (_approvalParameters is null
-            || ValidateDelegation(request, ApprovedCancellation.Scope) is not { } delegation
+            || ValidateDelegation(request, scope) is not { } delegation
             || OneString(delegation.Principal, "actionId") is not { } actionId
             || actionId.Length is < 1 or > 128
             || actionId.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('.' or '_' or '-'))
@@ -100,7 +141,7 @@ public sealed class CalendarDelegationValidator
             || ReadToken(encoded, _approvalParameters) is not { } approval
             || OneString(approval.Principal, JwtRegisteredClaimNames.Sub) != delegation.Actor
             || OneString(approval.Principal, "actionId") != actionId
-            || OneString(approval.Principal, "operation") != ApprovedCancellation.Operation
+            || OneString(approval.Principal, "operation") != operation
             || OneString(approval.Principal, "negotiationId") != id
             || OneString(approval.Principal, "expectedStatus") != expectedStatus
             || !approval.Token.Payload.TryGetValue("expectedOfferVersion", out var version)
@@ -109,7 +150,7 @@ public sealed class CalendarDelegationValidator
             return null;
 
         var expiresAt = approval.Token.ValidTo < delegation.ExpiresAt ? approval.Token.ValidTo : delegation.ExpiresAt;
-        return new ApprovedCancellation(delegation.Actor, actionId, id, expectedVersion, expectedStatus, expiresAt);
+        return (delegation.Actor, actionId, approval.Principal, expiresAt);
     }
 
     private (ClaimsPrincipal Principal, string Actor, HashSet<string> Scopes, DateTime ExpiresAt)?

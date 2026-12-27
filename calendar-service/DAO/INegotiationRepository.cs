@@ -15,6 +15,9 @@ namespace calendar_service.Services.DAO
         Task<NegotiationActionReceipt?> TryCommitApprovedStatusAsync(
             string actor, int expectedOfferVersion, string expectedStatus, DateTime approvalExpiresAtUtc,
             NegotiationActionReceipt receipt, CancellationToken cancellationToken);
+        Task<NegotiationActionReceipt?> TryCommitAuthorizedOfferActionAsync(
+            string actor, int expectedOfferVersion, DateTime authorizationExpiresAtUtc,
+            NegotiationActionReceipt receipt, OfferRevision? offer, CancellationToken cancellationToken);
 
         /// <summary>Atomically appends the next revision, or returns null if the state, history, or offer cap no longer permits it.</summary>
         Task<Negotiation?> TryAppendOfferAsync(
