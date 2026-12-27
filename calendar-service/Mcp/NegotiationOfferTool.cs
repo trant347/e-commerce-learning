@@ -20,6 +20,7 @@ public sealed class NegotiationOfferTool : McpServerTool
     {
         var description = operation switch
         {
+            AuthorizedOfferAction.Start => "Send the initial offer of an existing requester draft with explicit approval.",
             AuthorizedOfferAction.Revise => "Send a requester counteroffer with new terms.",
             AuthorizedOfferAction.Accept => "Accept the TaskMaster's current counteroffer with explicit approval.",
             AuthorizedOfferAction.Decline => "Decline the TaskMaster's current counteroffer.",
@@ -38,8 +39,9 @@ public sealed class NegotiationOfferTool : McpServerTool
             properties["durationHours"] = new { type = "integer", minimum = 1, maximum = Booking.MaxDurationHours };
             properties["ratePerHour"] = new { type = "number", minimum = 0.01m, maximum = MaxRatePerHour, multipleOf = 0.01m };
             properties["currency"] = new { type = "string", @enum = NegotiationService.SupportedCurrencies };
-            properties["expiresAtUtc"] = new { type = "string", description = "Timezone-qualified offer expiration." };
         }
+        if (operation is AuthorizedOfferAction.Start or AuthorizedOfferAction.Revise)
+            properties["expiresAtUtc"] = new { type = "string", description = "Timezone-qualified offer expiration." };
         var required = properties.Keys.ToArray();
         if (operation == AuthorizedOfferAction.Revise)
             properties["message"] = new { type = new[] { "string", "null" } };
@@ -62,8 +64,8 @@ public sealed class NegotiationOfferTool : McpServerTool
         RequestContext<CallToolRequestParams> request, CancellationToken cancellationToken = default)
     {
         var operation = ProtocolTool.Name;
-        var revise = operation == AuthorizedOfferAction.Revise;
         ProposeOfferRequest? offer = null;
+        DateTime sendExpiry = default;
         if (request.Params?.Arguments is not { } args
             || ReadString(args, "id") is not { Length: 24 } id
             || !ObjectId.TryParse(id, out var objectId) || objectId.ToString() != id
@@ -74,7 +76,12 @@ public sealed class NegotiationOfferTool : McpServerTool
                 or Negotiation.StatusOffered or Negotiation.StatusCountered or Negotiation.StatusAgreed
                 or Negotiation.StatusBookingCreated or Negotiation.StatusDeclined
                 or Negotiation.StatusExpired or Negotiation.StatusCancelled)
-            || (revise ? !TryReadOffer(args, out offer) : args.Count != 3))
+            || (operation switch
+            {
+                AuthorizedOfferAction.Start => args.Count != 4 || !TryReadExpiry(args, out sendExpiry),
+                AuthorizedOfferAction.Revise => !TryReadOffer(args, out offer),
+                _ => args.Count != 3
+            }))
         {
             return CalendarMcpTools.Error("INVALID_CALENDAR_ARGUMENTS",
                 "Provide the negotiation ID, expected version and status, and only the required offer fields.");
@@ -84,7 +91,8 @@ public sealed class NegotiationOfferTool : McpServerTool
             ?? throw new InvalidOperationException("The calendar MCP tool requires request services.");
         var http = services.GetRequiredService<IHttpContextAccessor>().HttpContext;
         var validator = services.GetRequiredService<CalendarDelegationValidator>();
-        if (http is null || validator.ValidateOfferAction(http.Request, operation, id, version, status, offer) is not { } auth)
+        if (http is null || validator.ValidateOfferAction(http.Request, operation, id, version, status, offer,
+                operation == AuthorizedOfferAction.Start ? sendExpiry : null) is not { } auth)
             return CalendarMcpTools.Error("UNAUTHORIZED", "Valid requester delegation and matching action authorization are required.");
 
         try
@@ -136,8 +144,7 @@ public sealed class NegotiationOfferTool : McpServerTool
             || !rateValue.TryGetDecimal(out var rate) || rate < 0.01m || rate > MaxRatePerHour
             || !HasExactCentPrecision(rateValue.GetRawText())
             || ReadString(args, "currency") is not { } currency || !NegotiationService.SupportedCurrencies.Contains(currency)
-            || !CalendarMcpTools.TryParseUtc(ReadString(args, "expiresAtUtc"), out var expiry)
-            || expiry.Ticks % TimeSpan.TicksPerMillisecond != 0 || expiry > slot
+            || !TryReadExpiry(args, out var expiry) || expiry > slot
             || slot > DateTime.MaxValue.AddHours(-duration)
             || (hasMessage && messageValue.ValueKind is not (JsonValueKind.Null or JsonValueKind.String)))
             return false;
@@ -150,6 +157,10 @@ public sealed class NegotiationOfferTool : McpServerTool
             string.IsNullOrEmpty(message) ? null : message);
         return true;
     }
+
+    private static bool TryReadExpiry(IDictionary<string, JsonElement> args, out DateTime expiry) =>
+        CalendarMcpTools.TryParseUtc(ReadString(args, "expiresAtUtc"), out expiry)
+        && expiry.Ticks % TimeSpan.TicksPerMillisecond == 0;
 
     private static string? ReadString(IDictionary<string, JsonElement> args, string name) =>
         args.TryGetValue(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;

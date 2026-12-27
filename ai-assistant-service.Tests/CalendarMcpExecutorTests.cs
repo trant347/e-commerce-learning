@@ -344,14 +344,15 @@ public sealed class CalendarMcpExecutorTests
         Assert.NotEmpty(stub.Sessions);
         var requestsBefore = stub.RequestCount;
         var chatContext = ToolExecutionContext.ForAuthenticatedChat(
-            new StubUserAccessor("alice", ["calendar:negotiations:cancel", "calendar:negotiations:revise",
+            new StubUserAccessor("alice", ["calendar:negotiations:send", "calendar:negotiations:cancel", "calendar:negotiations:revise",
                 "calendar:negotiations:accept", "calendar:negotiations:decline"]), "trace");
         var arguments = ParseArguments("""
             {"id":"507f1f77bcf86cd799439011","expectedOfferVersion":1,"expectedStatus":"DRAFT",
              "actionId":"action-1","approvalToken":"asserted-proof"}
             """);
 
-        foreach (var tool in new[] { "cancel_negotiation", "revise_negotiation_offer", "accept_counteroffer", "decline_counteroffer" })
+        foreach (var tool in new[] { "start_negotiation", "cancel_negotiation", "revise_negotiation_offer",
+                     "accept_counteroffer", "decline_counteroffer" })
         {
             Assert.Null(registry.Get(tool));
             await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>

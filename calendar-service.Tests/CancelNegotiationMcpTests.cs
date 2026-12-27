@@ -27,7 +27,7 @@ public sealed class CancelNegotiationMcpTests
     private const string Scope = "calendar:negotiations:cancel";
     internal const string DelegationKey = "fixture-calendar-delegation-key-material";
     internal const string ApprovalKey = "fixture-independent-approval-key-material";
-    private const string MarketplaceKey = "fixture-marketplace-secret-key-material";
+    internal const string MarketplaceKey = "fixture-marketplace-secret-key-material";
 
     [Theory]
     [InlineData("missing")]

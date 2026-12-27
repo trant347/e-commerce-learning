@@ -8,16 +8,19 @@ namespace calendar_service.Auth;
 
 public sealed class AuthorizedOfferAction
 {
+    internal const string Start = "start_negotiation";
     internal const string Revise = "revise_negotiation_offer";
     internal const string Accept = "accept_counteroffer";
     internal const string Decline = "decline_counteroffer";
+    internal const string SendScope = "calendar:negotiations:send";
     internal const string ReviseScope = "calendar:negotiations:revise";
     internal const string AcceptScope = "calendar:negotiations:accept";
     internal const string DeclineScope = "calendar:negotiations:decline";
 
     internal AuthorizedOfferAction(
         string actor, string actionId, string negotiationId, int expectedOfferVersion, string expectedStatus,
-        DateTime expiresAtUtc, NegotiationAction action, ProposeOfferRequest? offer, string fingerprint)
+        DateTime expiresAtUtc, NegotiationAction action, ProposeOfferRequest? offer, string fingerprint,
+        DateTime? sentOfferExpiresAtUtc)
     {
         Actor = actor;
         ActionId = actionId;
@@ -28,6 +31,7 @@ public sealed class AuthorizedOfferAction
         Action = action;
         Offer = offer;
         Fingerprint = fingerprint;
+        SentOfferExpiresAtUtc = sentOfferExpiresAtUtc;
     }
 
     internal string Actor { get; }
@@ -39,6 +43,13 @@ public sealed class AuthorizedOfferAction
     internal NegotiationAction Action { get; }
     internal ProposeOfferRequest? Offer { get; }
     internal string Fingerprint { get; }
+    internal DateTime? SentOfferExpiresAtUtc { get; }
+
+    internal static string StartFingerprintFor(string id, int version, string status, DateTime expiresAtUtc) =>
+        Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            operation = Start, id, version, status, expiresAtUtc
+        })));
 
     internal static string FingerprintFor(
         string operation, string id, int version, string status, ProposeOfferRequest? offer) =>
