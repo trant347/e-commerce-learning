@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using calendar_service.Contracts;
 using calendar_service.Model;
 using MongoDB.Bson;
 using MongoDB.Driver;
@@ -27,13 +29,13 @@ namespace calendar_service.Services.DAO
         };
 
         private readonly IMongoCollection<Negotiation> _collection;
-        private readonly IMongoCollection<Negotiation> _actionCollection;
+        private readonly IMongoCollection<Negotiation> _durableCollection;
         private const string ReceiptKeyPath = "ActionReceipts.Key";
 
         public NegotiationRepository(IMongoDBService database)
         {
             _collection = database.GetCollection<Negotiation>("Negotiation");
-            _actionCollection = _collection
+            _durableCollection = _collection
                 .WithReadPreference(ReadPreference.Primary)
                 .WithReadConcern(ReadConcern.Majority)
                 .WithWriteConcern(WriteConcern.WMajority.With(journal: true));
@@ -105,13 +107,13 @@ namespace calendar_service.Services.DAO
 
         public async Task<Negotiation?> GetRequesterNegotiationForActionAsync(
             string id, string actor, CancellationToken cancellationToken) =>
-            await _actionCollection.Find(n => n.Id == id && n.RequesterUsername == actor,
+            await _durableCollection.Find(n => n.Id == id && n.RequesterUsername == actor,
                     new FindOptions { Collation = Collation.Simple })
                 .FirstOrDefaultAsync(cancellationToken);
 
         public async Task<NegotiationActionReceipt?> GetActionReceiptAsync(string key, CancellationToken cancellationToken)
         {
-            var receipts = await _actionCollection.Find(Builders<Negotiation>.Filter.Eq(ReceiptKeyPath, key),
+            var receipts = await _durableCollection.Find(Builders<Negotiation>.Filter.Eq(ReceiptKeyPath, key),
                     new FindOptions { Collation = Collation.Simple })
                 .Project(n => n.ActionReceipts)
                 .FirstOrDefaultAsync(cancellationToken);
@@ -132,14 +134,14 @@ namespace calendar_service.Services.DAO
 
         public Task<NegotiationActionReceipt?> TryCommitApprovedSendAsync(
             string actor, int expectedOfferVersion, DateTime approvalExpiresAtUtc, DateTime newExpiresAtUtc,
-            NegotiationActionReceipt receipt, CancellationToken cancellationToken) =>
+            NegotiationActionReceipt receipt, string actionId, string? agentRunId, CancellationToken cancellationToken) =>
             TryCommitActionAsync(actor, expectedOfferVersion, Negotiation.StatusAwaitingRequesterApproval,
-                approvalExpiresAtUtc, receipt, null, cancellationToken, newExpiresAtUtc);
+                approvalExpiresAtUtc, receipt, null, cancellationToken, newExpiresAtUtc, actionId, agentRunId);
 
         private async Task<NegotiationActionReceipt?> TryCommitActionAsync(
             string actor, int expectedOfferVersion, string expectedStatus, DateTime authorizationExpiresAtUtc,
             NegotiationActionReceipt receipt, OfferRevision? offer, CancellationToken cancellationToken,
-            DateTime? sentOfferExpiresAtUtc = null)
+            DateTime? sentOfferExpiresAtUtc = null, string? actionId = null, string? agentRunId = null)
         {
             var result = receipt.Result;
             var filter = Builders<Negotiation>.Filter;
@@ -156,15 +158,8 @@ namespace calendar_service.Services.DAO
                 & filter.Ne(ReceiptKeyPath, receipt.Key);
             var update = Builders<Negotiation>.Update
                 .Set(n => n.Status, result.Status)
-                .Set(n => n.UpdatedAt, result.UpdatedAtUtc)
-                .Push(n => n.ActionReceipts, receipt);
-            if (sentOfferExpiresAtUtc is { } expiresAt)
-            {
-                match &= filter.Eq(n => n.FirstSentAtUtc, null);
-                update = update.Set(n => n.FirstSentAtUtc, result.UpdatedAtUtc)
-                    .Set(n => n.ExpiresAt, expiresAt);
-            }
-            else if (offer is not null)
+                .Set(n => n.UpdatedAt, result.UpdatedAtUtc);
+            if (offer is not null)
             {
                 if (offer.Version != (long)expectedOfferVersion + 1 || offer.Version != result.CurrentOfferVersion)
                     throw new ArgumentException("The offer must be the next sequential revision.", nameof(offer));
@@ -179,11 +174,24 @@ namespace calendar_service.Services.DAO
                     .Set(n => n.ExpiresAt, offer.ExpiresAt);
             }
             match &= new BsonDocument("$expr", new BsonDocument("$and", deadlines));
+            if (sentOfferExpiresAtUtc is { } expiresAt)
+            {
+                match &= filter.Eq(n => n.FirstSentAtUtc, null);
+                var current = await _durableCollection.Find(match, new FindOptions { Collation = Collation.Simple })
+                    .FirstOrDefaultAsync(cancellationToken);
+                if (current is null)
+                    return await GetActionReceiptAsync(receipt.Key, cancellationToken);
+
+                var entry = CreateOfferedEntry(current, result.UpdatedAtUtc, expiresAt, actionId, agentRunId);
+                update = FirstSendUpdate(entry);
+                receipt = receipt with { EventId = entry.Envelope.EventId };
+            }
 
             try
             {
-                var write = await _actionCollection.UpdateOneAsync(
-                    match, update, new UpdateOptions { Collation = Collation.Simple }, cancellationToken);
+                var write = await _durableCollection.UpdateOneAsync(
+                    match, update.Push(n => n.ActionReceipts, receipt),
+                    new UpdateOptions { Collation = Collation.Simple }, cancellationToken);
                 if (write.MatchedCount == 1)
                     return receipt;
             }
@@ -246,20 +254,53 @@ namespace calendar_service.Services.DAO
         public Task<Negotiation?> TryUpdateStatusAsync(
             string id, int expectedOfferVersion, string expectedStatus,
             string newStatus, CancellationToken cancellationToken = default) =>
-            TryUpdateStateAsync(id, expectedOfferVersion, expectedStatus, newStatus, null, null, cancellationToken);
+            TryUpdateStateAsync(id, expectedOfferVersion, expectedStatus, newStatus, null, cancellationToken);
 
-        public Task<Negotiation?> TryMarkSentAsync(
+        public async Task<Negotiation?> TryMarkSentAsync(
             string id, int expectedOfferVersion, string expectedStatus, DateTime newExpiresAtUtc,
             CancellationToken cancellationToken = default)
         {
             if (newExpiresAtUtc.Kind != DateTimeKind.Utc)
                 throw new ArgumentException("The new expiration must be a UTC time.", nameof(newExpiresAtUtc));
             if (expectedStatus != Negotiation.StatusAwaitingRequesterApproval)
-                return Task.FromResult<Negotiation?>(null);
+                return null;
+            if (expectedOfferVersion < 1)
+                throw new ArgumentOutOfRangeException(nameof(expectedOfferVersion));
+            if (!ObjectId.TryParse(id, out _))
+                return null;
 
-            return TryUpdateStateAsync(id, expectedOfferVersion, expectedStatus, Negotiation.StatusOffered,
-                newExpiresAtUtc, null, cancellationToken);
+            var filter = Builders<Negotiation>.Filter;
+            var match = filter.Eq(n => n.Id, id)
+                & filter.Eq(n => n.CurrentOfferVersion, expectedOfferVersion)
+                & filter.Eq(n => n.Status, expectedStatus)
+                & filter.Eq(n => n.FirstSentAtUtc, null);
+            var current = await _durableCollection.Find(match).FirstOrDefaultAsync(cancellationToken);
+            if (current is null)
+                return null;
+
+            var entry = CreateOfferedEntry(current, DateTime.UtcNow, newExpiresAtUtc);
+            return await _durableCollection.FindOneAndUpdateAsync(
+                match, FirstSendUpdate(entry),
+                new FindOneAndUpdateOptions<Negotiation> { ReturnDocument = ReturnDocument.After },
+                cancellationToken);
         }
+
+        private static NegotiationOutboxEntry CreateOfferedEntry(
+            Negotiation current, DateTime occurredAt, DateTime expiresAtUtc,
+            string? actionId = null, string? agentRunId = null) =>
+            new(current.Id,
+                new NegotiationOfferedEventV1(Guid.NewGuid().ToString(), NegotiationOfferedEventV1.Type,
+                    NegotiationOfferedEventV1.Version, occurredAt, current.Id, current.RequesterUsername,
+                    current.TaskMasterId, current.TaskMasterUsername, current.CurrentOfferVersion,
+                    new NegotiationOfferedPayloadV1(current.CurrentOfferId, expiresAtUtc), agentRunId, actionId),
+                Activity.Current is { IdFormat: ActivityIdFormat.W3C } activity ? activity.Id : null);
+
+        private static UpdateDefinition<Negotiation> FirstSendUpdate(NegotiationOutboxEntry entry) =>
+            Builders<Negotiation>.Update.Set(n => n.Status, Negotiation.StatusOffered)
+                .Set(n => n.UpdatedAt, entry.Envelope.OccurredAt)
+                .Set(n => n.FirstSentAtUtc, entry.Envelope.OccurredAt)
+                .Set(n => n.ExpiresAt, entry.Envelope.Payload.ExpiresAtUtc)
+                .Push(n => n.PendingEvents, entry);
 
         public Task<Negotiation?> TryExpireAsync(
             string id, int expectedOfferVersion, string expectedStatus, DateTime cutoffUtc,
@@ -270,12 +311,12 @@ namespace calendar_service.Services.DAO
             if (!OpenStatuses.Contains(expectedStatus))
                 throw new ArgumentException("Only an open negotiation can expire.", nameof(expectedStatus));
             return TryUpdateStateAsync(
-                id, expectedOfferVersion, expectedStatus, Negotiation.StatusExpired, null, cutoffUtc, cancellationToken);
+                id, expectedOfferVersion, expectedStatus, Negotiation.StatusExpired, cutoffUtc, cancellationToken);
         }
 
         private async Task<Negotiation?> TryUpdateStateAsync(
             string id, int expectedOfferVersion, string expectedStatus,
-            string newStatus, DateTime? sentOfferExpiresAtUtc, DateTime? dueAtOrBeforeUtc, CancellationToken cancellationToken)
+            string newStatus, DateTime? dueAtOrBeforeUtc, CancellationToken cancellationToken)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(expectedStatus);
             ArgumentException.ThrowIfNullOrWhiteSpace(newStatus);
@@ -292,15 +333,9 @@ namespace calendar_service.Services.DAO
                 & filter.Eq(n => n.Status, expectedStatus);
             if (dueAtOrBeforeUtc is { } cutoff)
                 match &= filter.Lte(n => n.ExpiresAt, cutoff);
-            var updatedAt = DateTime.UtcNow;
             var update = Builders<Negotiation>.Update
                 .Set(n => n.Status, newStatus)
-                .Set(n => n.UpdatedAt, updatedAt);
-            if (sentOfferExpiresAtUtc is { } expiresAt)
-            {
-                match &= filter.Eq(n => n.FirstSentAtUtc, null);
-                update = update.Set(n => n.ExpiresAt, expiresAt).Set(n => n.FirstSentAtUtc, updatedAt);
-            }
+                .Set(n => n.UpdatedAt, DateTime.UtcNow);
 
             return await _collection.FindOneAndUpdateAsync(
                 match, update,

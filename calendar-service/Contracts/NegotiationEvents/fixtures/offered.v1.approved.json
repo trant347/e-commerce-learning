@@ -1,0 +1,17 @@
+{
+  "eventId": "84830f1a-9df4-4552-95d9-dafd9d8a9542",
+  "eventType": "NEGOTIATION_OFFERED",
+  "schemaVersion": 1,
+  "occurredAt": "2026-12-10T13:05:00Z",
+  "negotiationId": "507f1f77bcf86cd799439012",
+  "requesterUsername": "requester",
+  "taskMasterId": "607f1f77bcf86cd799439012",
+  "taskMasterUsername": "provider",
+  "negotiationVersion": 1,
+  "agentRunId": "run-42",
+  "actionId": "action-17",
+  "payload": {
+    "offerId": "686d6d9d-8121-456b-8f14-a78dd246bfe0",
+    "expiresAtUtc": "2026-12-11T11:00:00Z"
+  }
+}

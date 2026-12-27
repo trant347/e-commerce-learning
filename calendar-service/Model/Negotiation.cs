@@ -33,6 +33,9 @@ namespace calendar_service.Model
         [BsonIgnoreIfNull]
         public IReadOnlyList<NegotiationActionReceipt>? ActionReceipts { get; init; }
 
+        [BsonIgnoreIfNull]
+        public IReadOnlyList<NegotiationOutboxEntry>? PendingEvents { get; init; }
+
         [BsonDateTimeOptions(Kind = DateTimeKind.Utc)]
         public DateTime ExpiresAt { get; init; }
 

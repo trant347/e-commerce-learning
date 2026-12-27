@@ -269,7 +269,8 @@ namespace calendar_service.Services.Implementation
                 transition.NewStatus, DateTimeOffset.FromUnixTimeMilliseconds(now.ToUnixTimeMilliseconds()).UtcDateTime);
             var receipt = new NegotiationActionReceipt(key, fingerprint, result);
             committed = authorization.SentOfferExpiresAtUtc is { } sendExpiry
-                ? await repository.TryCommitApprovedSendAsync(actor, version, expiresAt, sendExpiry, receipt, cancellationToken)
+                ? await repository.TryCommitApprovedSendAsync(actor, version, expiresAt, sendExpiry, receipt,
+                    authorization.ActionId, authorization.AgentRunId, cancellationToken)
                 : await repository.TryCommitAuthorizedOfferActionAsync(actor, version, expiresAt, receipt, revision, cancellationToken);
             if (committed is not null)
                 return ResolveReceipt(id, expiresAt, fingerprint, committed);

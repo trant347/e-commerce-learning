@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Calendar NEGOTIATION_OFFERED v1",
+  "description": "The first send of an existing negotiation. Use negotiationId as the message key and carry traceparent separately in the message headers.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "eventId", "eventType", "schemaVersion", "occurredAt", "negotiationId", "requesterUsername",
+    "taskMasterId", "taskMasterUsername", "negotiationVersion", "payload"
+  ],
+  "properties": {
+    "eventId": { "type": "string", "format": "uuid" },
+    "eventType": { "const": "NEGOTIATION_OFFERED" },
+    "schemaVersion": { "const": 1 },
+    "occurredAt": { "$ref": "#/$defs/utcDateTime" },
+    "negotiationId": { "type": "string", "pattern": "^[0-9a-f]{24}$" },
+    "requesterUsername": { "type": "string", "minLength": 1 },
+    "taskMasterId": { "type": "string", "minLength": 1 },
+    "taskMasterUsername": { "type": "string", "minLength": 1 },
+    "negotiationVersion": {
+      "description": "Current offer revision, not the schema version or a deduplication key.",
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2147483647
+    },
+    "agentRunId": { "type": "string", "minLength": 1 },
+    "actionId": { "type": "string", "pattern": "^[A-Za-z0-9._-]{1,128}$" },
+    "payload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["offerId", "expiresAtUtc"],
+      "properties": {
+        "offerId": { "type": "string", "minLength": 1 },
+        "expiresAtUtc": { "$ref": "#/$defs/utcDateTime" }
+      }
+    }
+  },
+  "$defs": {
+    "utcDateTime": { "type": "string", "format": "date-time", "pattern": "Z$" }
+  }
+}

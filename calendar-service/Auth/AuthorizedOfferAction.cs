@@ -20,7 +20,7 @@ public sealed class AuthorizedOfferAction
     internal AuthorizedOfferAction(
         string actor, string actionId, string negotiationId, int expectedOfferVersion, string expectedStatus,
         DateTime expiresAtUtc, NegotiationAction action, ProposeOfferRequest? offer, string fingerprint,
-        DateTime? sentOfferExpiresAtUtc)
+        DateTime? sentOfferExpiresAtUtc, string? agentRunId)
     {
         Actor = actor;
         ActionId = actionId;
@@ -32,6 +32,7 @@ public sealed class AuthorizedOfferAction
         Offer = offer;
         Fingerprint = fingerprint;
         SentOfferExpiresAtUtc = sentOfferExpiresAtUtc;
+        AgentRunId = agentRunId;
     }
 
     internal string Actor { get; }
@@ -44,6 +45,7 @@ public sealed class AuthorizedOfferAction
     internal ProposeOfferRequest? Offer { get; }
     internal string Fingerprint { get; }
     internal DateTime? SentOfferExpiresAtUtc { get; }
+    internal string? AgentRunId { get; }
 
     internal static string StartFingerprintFor(string id, int version, string status, DateTime expiresAtUtc) =>
         Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
