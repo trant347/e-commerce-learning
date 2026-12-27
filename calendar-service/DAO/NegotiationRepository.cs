@@ -6,7 +6,7 @@ using MongoDB.Driver;
 
 namespace calendar_service.Services.DAO
 {
-    public sealed class NegotiationRepository : INegotiationRepository
+    public sealed partial class NegotiationRepository : INegotiationRepository
     {
         private static readonly string[] OpenStatuses =
         {
@@ -64,7 +64,8 @@ namespace calendar_service.Services.DAO
                     new CreateIndexOptions
                     {
                         Name = "action_receipt_key_unique", Sparse = true, Unique = true, Collation = Collation.Simple
-                    })
+                    }),
+                DispatchIndex()
             });
         }
 
@@ -160,9 +161,11 @@ namespace calendar_service.Services.DAO
                 & filter.Eq(n => n.CurrentOfferVersion, expectedOfferVersion)
                 & filter.Eq(n => n.Status, expectedStatus)
                 & filter.Ne(ReceiptKeyPath, receipt.Key);
-            var update = Builders<Negotiation>.Update
-                .Set(n => n.Status, result.Status)
-                .Set(n => n.UpdatedAt, result.UpdatedAtUtc);
+            var fields = new BsonDocument
+            {
+                { nameof(Negotiation.Status), result.Status },
+                { nameof(Negotiation.UpdatedAt), result.UpdatedAtUtc }
+            };
             if (offer is not null)
             {
                 if (offer.Version != (long)expectedOfferVersion + 1 || offer.Version != result.CurrentOfferVersion)
@@ -172,10 +175,7 @@ namespace calendar_service.Services.DAO
                 match &= filter.Lt(n => n.CurrentOfferVersion, Negotiation.MaxOfferRevisions)
                     & filter.Size(n => n.Offers, expectedOfferVersion)
                     & filter.Not(filter.ElemMatch(n => n.Offers, revision => revision.OfferId == offer.OfferId));
-                update = update.Push(n => n.Offers, offer)
-                    .Set(n => n.CurrentOfferId, offer.OfferId)
-                    .Set(n => n.CurrentOfferVersion, offer.Version)
-                    .Set(n => n.ExpiresAt, offer.ExpiresAt);
+                fields.AddRange(OfferFields(offer).Elements);
             }
             match &= new BsonDocument("$expr", new BsonDocument("$and", deadlines));
             if (sentOfferExpiresAtUtc.HasValue)
@@ -188,13 +188,15 @@ namespace calendar_service.Services.DAO
 
             var entry = CreateEventEntry(current, result.Status, result.UpdatedAtUtc, offer, sentOfferExpiresAtUtc,
                 actionId, agentRunId);
-            update = sentOfferExpiresAtUtc.HasValue ? FirstSendUpdate(entry) : update.Push(n => n.PendingEvents, entry);
             receipt = receipt with { EventId = entry.Envelope.EventId };
+            var update = sentOfferExpiresAtUtc.HasValue
+                ? FirstSendUpdate(entry, receipt)
+                : AppendEvent(entry, fields, offer, receipt);
 
             try
             {
                 var write = await _durableCollection.UpdateOneAsync(
-                    match, update.Push(n => n.ActionReceipts, receipt),
+                    match, update,
                     new UpdateOptions { Collation = Collation.Simple }, cancellationToken);
                 if (write.MatchedCount == 1)
                     return receipt;
@@ -246,14 +248,10 @@ namespace calendar_service.Services.DAO
                 return null;
 
             var entry = CreateEventEntry(current, newStatus, DateTime.UtcNow, offer);
-            var update = Builders<Negotiation>.Update
-                .Push(n => n.Offers, offer)
-                .Set(n => n.CurrentOfferId, offer.OfferId)
-                .Set(n => n.CurrentOfferVersion, offer.Version)
-                .Set(n => n.Status, newStatus)
-                .Set(n => n.ExpiresAt, offer.ExpiresAt)
-                .Set(n => n.UpdatedAt, entry.Envelope.OccurredAt)
-                .Push(n => n.PendingEvents, entry);
+            var fields = OfferFields(offer)
+                .Add(nameof(Negotiation.Status), newStatus)
+                .Add(nameof(Negotiation.UpdatedAt), entry.Envelope.OccurredAt);
+            var update = AppendEvent(entry, fields, offer);
 
             return await _durableCollection.FindOneAndUpdateAsync(
                 match, update,
@@ -321,12 +319,22 @@ namespace calendar_service.Services.DAO
                 Activity.Current is { IdFormat: ActivityIdFormat.W3C } activity ? activity.Id : null);
         }
 
-        private static UpdateDefinition<Negotiation> FirstSendUpdate(NegotiationOutboxEntry entry) =>
-            Builders<Negotiation>.Update.Set(n => n.Status, Negotiation.StatusOffered)
-                .Set(n => n.UpdatedAt, entry.Envelope.OccurredAt)
-                .Set(n => n.FirstSentAtUtc, entry.Envelope.OccurredAt)
-                .Set(n => n.ExpiresAt, entry.Envelope.Payload.ExpiresAtUtc)
-                .Push(n => n.PendingEvents, entry);
+        private static BsonDocument OfferFields(OfferRevision offer) => new()
+        {
+            { nameof(Negotiation.CurrentOfferId), offer.OfferId },
+            { nameof(Negotiation.CurrentOfferVersion), offer.Version },
+            { nameof(Negotiation.ExpiresAt), offer.ExpiresAt }
+        };
+
+        private static UpdateDefinition<Negotiation> FirstSendUpdate(
+            NegotiationOutboxEntry entry, NegotiationActionReceipt? receipt = null) =>
+            AppendEvent(entry, new BsonDocument
+            {
+                { nameof(Negotiation.Status), Negotiation.StatusOffered },
+                { nameof(Negotiation.UpdatedAt), entry.Envelope.OccurredAt },
+                { nameof(Negotiation.FirstSentAtUtc), entry.Envelope.OccurredAt },
+                { nameof(Negotiation.ExpiresAt), entry.Envelope.Payload.ExpiresAtUtc }
+            }, receipt: receipt);
 
         public Task<Negotiation?> TryExpireAsync(
             string id, int expectedOfferVersion, string expectedStatus, DateTime cutoffUtc,
@@ -371,7 +379,11 @@ namespace calendar_service.Services.DAO
                 if (current is null)
                     return null;
 
-                update = update.Push(n => n.PendingEvents, CreateEventEntry(current, newStatus, occurredAt));
+                update = AppendEvent(CreateEventEntry(current, newStatus, occurredAt), new BsonDocument
+                {
+                    { nameof(Negotiation.Status), newStatus },
+                    { nameof(Negotiation.UpdatedAt), occurredAt }
+                });
             }
 
             return await collection.FindOneAndUpdateAsync(

@@ -48,7 +48,8 @@ builder.Services.AddMcpServer()
 builder.Services.AddOptions<KafkaProducerConfig>().Bind(builder.Configuration.GetSection("KafkaProducerConfig"));
 
 builder.Services.AddSingleton<IMongoDBService, MongoDBService>();
-builder.Services.AddSingleton<INegotiationRepository, NegotiationRepository>();
+builder.Services.AddSingleton<NegotiationRepository>();
+builder.Services.AddSingleton<INegotiationRepository>(services => services.GetRequiredService<NegotiationRepository>());
 builder.Services.AddSingleton(TimeProvider.System);
 // Scoped so the typed TaskMaster HttpClient is not captured by a singleton.
 builder.Services.AddScoped<INegotiationService, NegotiationService>();
@@ -59,6 +60,7 @@ builder.Services.AddSingleton<INotificationProducer, NotificationProducer>();
 builder.Services.AddSingleton<IBookingNotifier, BookingNotifier>();
 builder.Services.AddSingleton<IEscrowPaymentService, EscrowPaymentService>();
 builder.Services.AddSingleton<IPaymentRequestProducer, PaymentRequestProducer>();
+builder.Services.AddSingleton<INegotiationEventProducer, NegotiationEventProducer>();
 builder.Services.AddSingleton<IKafkaDeadLetterProducer, KafkaDeadLetterProducer>();
 builder.Services.AddSingleton<IPaymentResultProcessor, PaymentResultProcessor>();
 
@@ -107,6 +109,7 @@ builder.Services.AddHostedService<ConsulHostedService>();
 builder.Services.AddHostedService<calendar_service.MessageQueue.UserEventConsumerWorker>();
 builder.Services.AddHostedService<calendar_service.SagaReconciliation.SagaReconciliationWorker>();
 builder.Services.AddHostedService<PaymentRequestOutboxWorker>();
+builder.Services.AddHostedService<NegotiationOutboxWorker>();
 builder.Services.AddHostedService<PaymentResultConsumerWorker>();
 builder.Services.AddHealthChecks();
 var app = builder.Build();
