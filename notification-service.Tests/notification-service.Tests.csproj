@@ -18,6 +18,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\notification-service\notification-service.csproj" />
+    <None Include="..\calendar-service\Contracts\NegotiationEvents\fixtures\*.json"
+          Link="NegotiationEventFixtures\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

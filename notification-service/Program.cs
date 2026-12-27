@@ -39,6 +39,8 @@ builder.Services.AddSingleton<IMongoClient>(sp =>
 // Register MongoDB service as scoped
 builder.Services.AddScoped<IMongoDbService, MongoDbService>();
 builder.Services.AddScoped<INotificationService, NotificationService>();
+builder.Services.AddSingleton<INegotiationNotificationStore, NegotiationNotificationStore>();
+builder.Services.AddScoped<NegotiationNotificationProcessor>();
 
 // Register NotificationStreamer as singleton (maintains user connections)
 builder.Services.AddSingleton<INotificationStreamer, NotificationStreamer>();
@@ -68,6 +70,7 @@ builder.Services.AddSingleton(sp =>
 
 // Register Kafka consumer background service
 builder.Services.AddHostedService<NotificationConsumerWorker>();
+builder.Services.AddHostedService<NegotiationNotificationWorker>();
 
 builder.Services.AddControllers();
 builder.Services.AddEndpointsApiExplorer();

@@ -889,8 +889,9 @@ expiry event exists, a notification must not be sent to the TaskMaster when
 `wasSent` is false, including unknown legacy history. The unchanged initial
 `NEGOTIATION_OFFERED` v1 payload has no `wasSent` field: that event is itself
 committed only when the aggregate crosses the first-send boundary. AH-10.3
-publishes the persisted events to Kafka; consumer wiring remains part of the
-rest of AH-10.
+publishes persisted events to Kafka, and AH-10.4 consumes them into the
+existing notification inbox and live stream without changing the legacy topic.
+The AI consumer remains separate.
 
 ---
 
