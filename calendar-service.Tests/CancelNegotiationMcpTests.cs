@@ -25,8 +25,8 @@ public sealed class CancelNegotiationMcpTests
 {
     private const string Id = "507f1f77bcf86cd799439011";
     private const string Scope = "calendar:negotiations:cancel";
-    private const string DelegationKey = "fixture-calendar-delegation-key-material";
-    private const string ApprovalKey = "fixture-independent-approval-key-material";
+    internal const string DelegationKey = "fixture-calendar-delegation-key-material";
+    internal const string ApprovalKey = "fixture-independent-approval-key-material";
     private const string MarketplaceKey = "fixture-marketplace-secret-key-material";
 
     [Theory]
@@ -108,7 +108,8 @@ public sealed class CancelNegotiationMcpTests
         Assert.False(schema.GetProperty("additionalProperties").GetBoolean());
     }
 
-    internal static async Task<WebApplication> StartAsync(INegotiationRepository repository, bool approvalConfigured = true)
+    internal static async Task<WebApplication> StartAsync(INegotiationRepository repository,
+        bool approvalConfigured = true, McpServerTool[]? tools = null, IBookingService? bookingService = null)
     {
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();
@@ -120,12 +121,12 @@ public sealed class CancelNegotiationMcpTests
         builder.Services.AddHttpContextAccessor();
         builder.Services.AddSingleton<CalendarDelegationValidator>();
         builder.Services.AddSingleton(repository);
-        builder.Services.AddSingleton(Mock.Of<IBookingService>());
+        builder.Services.AddSingleton(bookingService ?? Mock.Of<IBookingService>());
         builder.Services.AddSingleton(Mock.Of<ITaskMasterApiClient>());
         builder.Services.AddSingleton(TimeProvider.System);
         builder.Services.AddScoped<INegotiationService, NegotiationService>();
         builder.Services.AddMcpServer().WithHttpTransport(options => options.Stateless = true)
-            .WithTools([new CancelNegotiationTool()]);
+            .WithTools(tools ?? [new CancelNegotiationTool()]);
         var app = builder.Build();
         app.UseMiddleware<JwtAuthMiddleware>();
         app.MapMcp("/mcp");
@@ -185,7 +186,7 @@ public sealed class CancelNegotiationMcpTests
         ["id"] = id, ["expectedOfferVersion"] = version, ["expectedStatus"] = status
     };
 
-    private static string Sign(
+    internal static string Sign(
         string key, string issuer, string type, IDictionary<string, object> claims, bool expired = false,
         string audience = "calendar-service")
     {
@@ -200,7 +201,7 @@ public sealed class CancelNegotiationMcpTests
         });
     }
 
-    private static Task<McpClient> ConnectAsync(
+    internal static Task<McpClient> ConnectAsync(
         WebApplication app, string? delegation, string? approval, CancellationToken cancellationToken)
     {
         var headers = new Dictionary<string, string>();

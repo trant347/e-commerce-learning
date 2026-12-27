@@ -333,7 +333,7 @@ public sealed class CalendarMcpExecutorTests
     [Theory]
     [InlineData("calendar-service")]
     [InlineData("not-calendar")]
-    public async Task Cancellation_StaysUnavailableToChatEvenWhenAdvertised(string serverName)
+    public async Task NegotiationOfferWrites_StayUnavailableToChatEvenWhenAdvertised(string serverName)
     {
         await using var stub = await CalendarStub.StartAsync();
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
@@ -342,17 +342,21 @@ public sealed class CalendarMcpExecutorTests
         await discovery.StartAsync(timeout.Token);
         await discovery.ExecuteTask!.WaitAsync(timeout.Token);
         Assert.NotEmpty(stub.Sessions);
-        Assert.Null(registry.Get("cancel_negotiation"));
         var requestsBefore = stub.RequestCount;
         var chatContext = ToolExecutionContext.ForAuthenticatedChat(
-            new StubUserAccessor("alice", ["calendar:negotiations:cancel"]), "trace");
+            new StubUserAccessor("alice", ["calendar:negotiations:cancel", "calendar:negotiations:revise",
+                "calendar:negotiations:accept", "calendar:negotiations:decline"]), "trace");
         var arguments = ParseArguments("""
             {"id":"507f1f77bcf86cd799439011","expectedOfferVersion":1,"expectedStatus":"DRAFT",
              "actionId":"action-1","approvalToken":"asserted-proof"}
             """);
 
-        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
-            stub.CreateExecutor().ExecuteMcpToolAsync("cancel_negotiation", arguments, chatContext, timeout.Token));
+        foreach (var tool in new[] { "cancel_negotiation", "revise_negotiation_offer", "accept_counteroffer", "decline_counteroffer" })
+        {
+            Assert.Null(registry.Get(tool));
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+                stub.CreateExecutor().ExecuteMcpToolAsync(tool, arguments, chatContext, timeout.Token));
+        }
         Assert.Equal(requestsBefore, stub.RequestCount);
         Assert.Empty(stub.Calls);
         await discovery.StopAsync(timeout.Token);
@@ -498,7 +502,8 @@ public sealed class CalendarMcpExecutorTests
             if (method == "tools/list")
                 return Reply(message, new
                 {
-                    tools = new[] { "get_booking", "list_my_bookings", "get_taskmaster_availability", "get_negotiation", "list_my_negotiations", "start_negotiation", "cancel_negotiation" }
+                    tools = new[] { "get_booking", "list_my_bookings", "get_taskmaster_availability", "get_negotiation", "list_my_negotiations",
+                            "start_negotiation", "cancel_negotiation", "revise_negotiation_offer", "accept_counteroffer", "decline_counteroffer" }
                         .Select(name => new
                         {
                             name,

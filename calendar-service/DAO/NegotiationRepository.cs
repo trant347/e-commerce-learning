@@ -118,26 +118,53 @@ namespace calendar_service.Services.DAO
             return receipts?.Single(receipt => receipt.Key == key);
         }
 
-        public async Task<NegotiationActionReceipt?> TryCommitApprovedStatusAsync(
+        public Task<NegotiationActionReceipt?> TryCommitApprovedStatusAsync(
             string actor, int expectedOfferVersion, string expectedStatus, DateTime approvalExpiresAtUtc,
-            NegotiationActionReceipt receipt, CancellationToken cancellationToken)
+            NegotiationActionReceipt receipt, CancellationToken cancellationToken) =>
+            TryCommitActionAsync(actor, expectedOfferVersion, expectedStatus, approvalExpiresAtUtc,
+                receipt, null, cancellationToken);
+
+        public Task<NegotiationActionReceipt?> TryCommitAuthorizedOfferActionAsync(
+            string actor, int expectedOfferVersion, DateTime authorizationExpiresAtUtc,
+            NegotiationActionReceipt receipt, OfferRevision? offer, CancellationToken cancellationToken) =>
+            TryCommitActionAsync(actor, expectedOfferVersion, Negotiation.StatusCountered, authorizationExpiresAtUtc,
+                receipt, offer, cancellationToken);
+
+        private async Task<NegotiationActionReceipt?> TryCommitActionAsync(
+            string actor, int expectedOfferVersion, string expectedStatus, DateTime authorizationExpiresAtUtc,
+            NegotiationActionReceipt receipt, OfferRevision? offer, CancellationToken cancellationToken)
         {
             var result = receipt.Result;
             var filter = Builders<Negotiation>.Filter;
+            var deadlines = new BsonArray
+            {
+                new BsonDocument("$gt", new BsonArray { "$ExpiresAt", "$$NOW" }),
+                new BsonDocument("$gt", new BsonArray { authorizationExpiresAtUtc, "$$NOW" })
+            };
             var match = filter.Eq(n => n.Id, result.NegotiationId)
                 & filter.Eq(n => n.RequesterUsername, actor)
                 & filter.Eq(n => n.CurrentOfferVersion, expectedOfferVersion)
                 & filter.Eq(n => n.Status, expectedStatus)
-                & filter.Ne(ReceiptKeyPath, receipt.Key)
-                & new BsonDocument("$expr", new BsonDocument("$and", new BsonArray
-                {
-                    new BsonDocument("$gt", new BsonArray { "$ExpiresAt", "$$NOW" }),
-                    new BsonDocument("$gt", new BsonArray { approvalExpiresAtUtc, "$$NOW" })
-                }));
+                & filter.Ne(ReceiptKeyPath, receipt.Key);
             var update = Builders<Negotiation>.Update
                 .Set(n => n.Status, result.Status)
                 .Set(n => n.UpdatedAt, result.UpdatedAtUtc)
                 .Push(n => n.ActionReceipts, receipt);
+            if (offer is not null)
+            {
+                if (offer.Version != (long)expectedOfferVersion + 1 || offer.Version != result.CurrentOfferVersion)
+                    throw new ArgumentException("The offer must be the next sequential revision.", nameof(offer));
+
+                deadlines.Add(new BsonDocument("$gt", new BsonArray { offer.ExpiresAt, "$$NOW" }));
+                match &= filter.Lt(n => n.CurrentOfferVersion, Negotiation.MaxOfferRevisions)
+                    & filter.Size(n => n.Offers, expectedOfferVersion)
+                    & filter.Not(filter.ElemMatch(n => n.Offers, revision => revision.OfferId == offer.OfferId));
+                update = update.Push(n => n.Offers, offer)
+                    .Set(n => n.CurrentOfferId, offer.OfferId)
+                    .Set(n => n.CurrentOfferVersion, offer.Version)
+                    .Set(n => n.ExpiresAt, offer.ExpiresAt);
+            }
+            match &= new BsonDocument("$expr", new BsonDocument("$and", deadlines));
 
             try
             {

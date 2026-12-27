@@ -628,6 +628,31 @@ change.
 
 TaskMaster actions use authenticated REST/UI endpoints in v1, not agent tools. Separately authorized TaskMaster tools are a future extension. The requester agent must never call a tool as the TaskMaster.
 
+The requester offer handlers require `calendar:negotiations:revise`,
+`:accept`, or `:decline` (under the same `calendar:negotiations` prefix) in the
+signed delegation. A separate `Calendar-Action-Approval` assertion from the
+approval issuer binds the authenticated actor, stable action ID, tool name,
+negotiation ID, expected version, expected status, and expiration. It carries
+`authorization: "approved"` for explicit approval. Only revise also accepts
+`"policy_authorized"`; only decline also accepts `"pre_authorized"`. These
+decisions come from the trusted issuer, never the model or the delegation
+credential alone. All three tools require a current `COUNTERED` offer.
+
+For revise, the assertion also binds `argumentFingerprint`: uppercase hex
+SHA-256 of the object serialized with default `System.Text.Json` settings, with
+fields `operation`, `id`, `version`, `status`, and `offer` in that order. The nested `offer` has `slotStartUtc`,
+`durationHours`, `ratePerHour`, `currency`, `expiresAtUtc`, and `message` in that
+order. Canonical terms use UTC ISO timestamps, an invariant two-decimal rate
+string, and a trimmed or null message. On the MCP wire the rate is a JSON
+number (positive, at most two meaningful decimal places, fitting `decimal(18,2)`),
+and the timestamps require explicit offsets. The slot must land on a UTC hour;
+expiry must be representable at MongoDB's millisecond precision. A proof for
+one rate or slot does not authorize a different one.
+
+These three handlers are fixture-only until the trusted policy and approval flow
+can issue and dispatch the authorization (AH-16). Accepting a counteroffer
+records `AGREED`; it does not create a booking.
+
 ### 11.3 Tool requirements
 
 Every state-changing tool must:

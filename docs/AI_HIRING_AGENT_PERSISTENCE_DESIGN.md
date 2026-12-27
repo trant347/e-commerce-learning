@@ -81,6 +81,15 @@ negotiation ID, expected offer version, and expected status. Receipts do not
 store either credential or appear in requester/TaskMaster REST responses.
 Cancellation events remain the responsibility of AH-10.
 
+The requester counteroffer handlers share that receipt index and conditional
+write. Accept and decline update only status/timestamp and the receipt. Revise
+also checks the history and revision cap, appends the next immutable offer,
+and updates the current offer pointer, version and expiry in the same write.
+The previous and replacement offers must still be unexpired when the revision
+is saved. A replay requires fresh matching authorization and returns the
+original receipt, not the negotiation's latest state. Cross-tool reuse of an
+actor's action ID fails even when the operation targets the same record.
+
 Generate candidate event/offer IDs once per logical attempt and reuse them on
 driver retries. After a successful but unacknowledged write, resolve the receipt
 before attempting another transition. When no idempotency key exists, a stale
