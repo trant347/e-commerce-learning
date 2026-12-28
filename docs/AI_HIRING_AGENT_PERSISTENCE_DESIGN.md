@@ -1,8 +1,8 @@
 # AI Hiring Agent - Persistence and Recovery Design
 
-> Status: **AH-10.1–10.3 negotiation transition persistence and dispatch implemented.**
+> Status: **AH-10.1–10.4 negotiation persistence, dispatch, and notifications implemented.**
 >
-> AH-10 consumers, and AH-21 booking conversion,
+> The AI event consumer and AH-21 booking conversion,
 > transactions, slot claims, and deployment changes remain planned.
 >
 > References: [spec sections 15-16](AI_HIRING_AGENT_SPEC.md#15-events-and-resumption)
@@ -151,11 +151,28 @@ Delivery is therefore at least once: a crash after publish but before delivery
 acknowledgment can cause the same event to be published again. Preserve its ID,
 key, payload, and `traceparent` on retry. An in-flight Kafka send can also finish
 after a worker loses its lease; fencing prevents a stale MongoDB acknowledgment,
-not a late duplicate on the broker. AI consumers deduplicate by `eventId`;
-notification consumers deduplicate by `(eventId, recipient)`. AI resumption
+not a late duplicate on the broker. AI consumers will deduplicate by `eventId`;
+Notification Service deduplicates by `(eventId, normalized recipient)`. AI resumption
 re-fetches authoritative state, so duplicate or stale wake-ups cannot rewind a run.
 `negotiationVersion` remains the current offer revision and can repeat across
 status-only events; it is not an event-deduplication or unique ordering counter.
+
+Notification Service uses the separate `notification-service-negotiation-events-v1`
+group. Each recipient's row in the existing inbox has a deterministic MongoDB
+`_id` derived from the event ID and normalized recipient. Its uniqueness and
+majority-journaled insert make concurrent retries and partial two-recipient
+replay safe without migrating legacy rows. The consumer commits only after every
+intended row is durable or Kafka confirms publication of an invalid record to
+`negotiation-events.notification.dlq`. Provision the DLQ with Compose `kafka-init`
+before starting the consumer. A failed write, DLQ publication, or commit causes
+retry without advancing past that offset. The DLQ retains the original record
+and trace headers and adds its source position and failure reason; restrict access
+as for the source topic. A DLQ write can be repeated after an offset-commit failure.
+
+The existing SSE stream sends a best-effort update only for a newly inserted
+row. If the browser is disconnected or the service stops after persistence but
+before streaming, reloading the inbox retrieves the saved notification. SSE
+does not provide exactly-once delivery or historical replay.
 
 ## 3. AH-21: one transaction for agreement-to-booking conversion
 

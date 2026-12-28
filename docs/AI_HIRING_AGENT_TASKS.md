@@ -490,7 +490,7 @@ writes; the isolated Calendar MCP/Mongo fixture covers the write boundary.
 - Model-supplied identity/action metadata cannot override trusted context.
 - Integration tests cover authorization, idempotency, and conflict behavior.
 
-### [ ] AH-10 - Publish negotiation events and notifications
+### [x] AH-10 - Publish negotiation events and notifications
 
 **Estimate:** 1-2 weeks  
 **Dependencies:** AH-06  
