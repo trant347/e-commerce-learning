@@ -130,10 +130,10 @@ public sealed class CalendarDelegationValidator
             return null;
 
         return new AuthorizedOfferAction(proof.Actor, proof.ActionId, id, expectedVersion, expectedStatus,
-            proof.ExpiresAt, action, offer, fingerprint, sentOfferExpiresAtUtc);
+            proof.ExpiresAt, action, offer, fingerprint, sentOfferExpiresAtUtc, proof.AgentRunId);
     }
 
-    private (string Actor, string ActionId, ClaimsPrincipal Principal, DateTime ExpiresAt)? ValidateActionProof(
+    private (string Actor, string ActionId, ClaimsPrincipal Principal, DateTime ExpiresAt, string? AgentRunId)? ValidateActionProof(
         HttpRequest request, string scope, string operation, string id, int expectedVersion, string expectedStatus)
     {
         if (_approvalParameters is null
@@ -155,7 +155,9 @@ public sealed class CalendarDelegationValidator
             return null;
 
         var expiresAt = approval.Token.ValidTo < delegation.ExpiresAt ? approval.Token.ValidTo : delegation.ExpiresAt;
-        return (delegation.Actor, actionId, approval.Principal, expiresAt);
+        var agentRunId = OneString(delegation.Principal, "agentRunId");
+        return (delegation.Actor, actionId, approval.Principal, expiresAt,
+            string.IsNullOrWhiteSpace(agentRunId) ? null : agentRunId);
     }
 
     private (ClaimsPrincipal Principal, string Actor, HashSet<string> Scopes, DateTime ExpiresAt)?

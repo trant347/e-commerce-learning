@@ -55,6 +55,7 @@ public sealed class NegotiationOfferMcpTests
     [InlineData("expiresAtUtc", "\"2030-07-12T15:00:00.0001Z\"")]
     [InlineData("expectedOfferVersion", "1.5")]
     [InlineData("actionId", "\"action-1\"")]
+    [InlineData("agentRunId", "\"model-assertion\"")]
     [InlineData("ratePerHour", "42.50")]
     [InlineData("approvalToken", "\"model-assertion\"")]
     public async Task InitialSendRejectsMalformedOrExtraArguments(string field, string? json)
@@ -138,7 +139,8 @@ public sealed class NegotiationOfferMcpTests
     internal static async Task<CallToolResult> CallAsync(WebApplication app, string operation, string id,
         string actor = "requester", string actionId = "action-1", int version = 2,
         string status = Negotiation.StatusCountered, string? authorization = "approved", string? invalid = null,
-        ProposeOfferRequest? terms = null, Action<Dictionary<string, object?>>? alter = null, DateTime? sendExpiry = null)
+        ProposeOfferRequest? terms = null, Action<Dictionary<string, object?>>? alter = null, DateTime? sendExpiry = null,
+        string? agentRunId = null)
     {
         var scope = operation switch
         {
@@ -151,6 +153,8 @@ public sealed class NegotiationOfferMcpTests
         };
         if (invalid != "missing-action-id")
             delegationClaims["actionId"] = actionId;
+        if (agentRunId is not null)
+            delegationClaims["agentRunId"] = agentRunId;
         var marketplace = invalid == "marketplace-token";
         var delegation = CancelNegotiationMcpTests.Sign(
             marketplace ? CancelNegotiationMcpTests.MarketplaceKey : CancelNegotiationMcpTests.DelegationKey,

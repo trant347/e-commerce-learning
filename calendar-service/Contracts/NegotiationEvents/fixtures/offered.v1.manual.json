@@ -1,0 +1,15 @@
+{
+  "eventId": "c2b4b7f6-8163-470f-8953-a30eab7d1086",
+  "eventType": "NEGOTIATION_OFFERED",
+  "schemaVersion": 1,
+  "occurredAt": "2026-12-10T12:30:45.123Z",
+  "negotiationId": "507f1f77bcf86cd799439011",
+  "requesterUsername": "requester",
+  "taskMasterId": "607f1f77bcf86cd799439012",
+  "taskMasterUsername": "provider",
+  "negotiationVersion": 1,
+  "payload": {
+    "offerId": "464c4730-5cf0-45d1-9270-12b1a62953b1",
+    "expiresAtUtc": "2026-12-11T11:00:00Z"
+  }
+}

@@ -20,7 +20,7 @@ namespace calendar_service.Services.DAO
             NegotiationActionReceipt receipt, OfferRevision? offer, CancellationToken cancellationToken);
         Task<NegotiationActionReceipt?> TryCommitApprovedSendAsync(
             string actor, int expectedOfferVersion, DateTime approvalExpiresAtUtc, DateTime newExpiresAtUtc,
-            NegotiationActionReceipt receipt, CancellationToken cancellationToken);
+            NegotiationActionReceipt receipt, string actionId, string? agentRunId, CancellationToken cancellationToken);
 
         /// <summary>Atomically appends the next revision, or returns null if the state, history, or offer cap no longer permits it.</summary>
         Task<Negotiation?> TryAppendOfferAsync(
@@ -32,7 +32,7 @@ namespace calendar_service.Services.DAO
             string id, int expectedOfferVersion, string expectedStatus,
             string newStatus, CancellationToken cancellationToken = default);
 
-        /// <summary>Atomically records the initial send and fresh expiry, or returns null if the offer is no longer awaiting its first send.</summary>
+        /// <summary>Atomically records the initial send, fresh expiry and its event, or returns null if the offer is no longer awaiting its first send.</summary>
         Task<Negotiation?> TryMarkSentAsync(
             string id, int expectedOfferVersion, string expectedStatus, DateTime newExpiresAtUtc,
             CancellationToken cancellationToken = default);

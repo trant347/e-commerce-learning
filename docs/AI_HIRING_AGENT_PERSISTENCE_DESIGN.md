@@ -1,11 +1,9 @@
 # AI Hiring Agent - Persistence and Recovery Design
 
-> Status: **Design recorded; future implementation required.**
+> Status: **Design recorded; AH-10.1 first-offer persistence implemented.**
 >
-> AH-05.5 documents the boundaries for AH-10 and AH-21. It does not implement
-> outboxes, booking conversion, transactions, slot claims, or deployment changes.
-> The existing AH-05.1 through AH-05.4 repository operations remain storage
-> primitives, not an event-producing negotiation application service.
+> The other AH-10 transitions, outbox dispatch, and AH-21 booking conversion,
+> transactions, slot claims, and deployment changes remain planned.
 >
 > References: [spec sections 15-16](AI_HIRING_AGENT_SPEC.md#15-events-and-resumption)
 > and [implementation backlog](AI_HIRING_AGENT_TASKS.md).
@@ -48,7 +46,8 @@ followed by an outbox insert:
 
 | Transition | Contents of the same atomic write |
 |---|---|
-| Initial creation | Negotiation, revision 1, current-offer fields, initial state, and applicable event |
+| Unsent draft creation | Negotiation, revision 1, current-offer fields and initial state; no event |
+| Initial offer send | `OFFERED`, first-send marker, refreshed aggregate expiry, update time, and one `NEGOTIATION_OFFERED` outbox entry; approved sends also save the action receipt |
 | Offer append | Expected ID/version/status and existing history/cap guards; push the next revision and its event; advance pointer, version, status, expiration, and timestamp |
 | Status-only change | Expected ID/version/status; change status/timestamp and append its event without changing terms, history, or offer version |
 
@@ -95,10 +94,15 @@ update checks exact requester, expected version, `AWAITING_REQUESTER_APPROVAL`,
 an unset `FirstSentAtUtc`, and that both authorization and the approved fresh
 expiry are still current. The previous draft expiry does not gate the send.
 The update commits `OFFERED`, `FirstSentAtUtc`, `UpdatedAt`, the authoritative
-aggregate `ExpiresAt`, and the receipt without modifying the offer history.
-A matching replay returns the receipt without rewriting the send marker or
-expiry. The fingerprint binds the tool, canonical ID, expected version/status,
-and normalized fresh expiry.
+aggregate `ExpiresAt`, the outbox entry, and the receipt containing that event
+ID without modifying the offer history. The manual send persists the same event
+without a receipt or agent correlation. The event uses stored participant
+identifiers and carries the current offer ID and refreshed expiry; the approved
+path gets its action ID and optional run ID from validated delegation, not
+tool arguments. `traceparent` is stored separately from the wire envelope.
+A matching approved replay resolves the original receipt without rewriting the
+send marker, expiry, or event. The fingerprint binds the tool, canonical ID,
+expected version/status, and normalized fresh expiry.
 
 Generate candidate event/offer IDs once per logical attempt and reuse them on
 driver retries. After a successful but unacknowledged write, resolve the receipt
