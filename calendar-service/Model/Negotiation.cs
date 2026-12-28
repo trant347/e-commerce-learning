@@ -36,6 +36,15 @@ namespace calendar_service.Model
         [BsonIgnoreIfNull]
         public IReadOnlyList<NegotiationOutboxEntry>? PendingEvents { get; init; }
 
+        [BsonIgnoreIfNull]
+        public DateTime? NextDispatchAtUtc { get; init; }
+
+        [BsonIgnoreIfNull]
+        public string? DispatchLeaseToken { get; init; }
+
+        [BsonIgnoreIfDefault]
+        public int DispatchAttemptCount { get; init; }
+
         [BsonDateTimeOptions(Kind = DateTimeKind.Utc)]
         public DateTime ExpiresAt { get; init; }
 

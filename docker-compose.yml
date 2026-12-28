@@ -182,6 +182,7 @@ services:
         # Wait for Kafka to be ready
         cub kafka-ready -b kafka:29092 1 20
         kafka-topics --create --if-not-exists --topic notification-events --partitions 1 --replication-factor 1 --bootstrap-server kafka:29092
+        kafka-topics --create --if-not-exists --topic negotiation-events --partitions 3 --replication-factor 1 --bootstrap-server kafka:29092 || exit 1
         kafka-topics --create --if-not-exists --topic user-events --partitions 1 --replication-factor 1 --bootstrap-server kafka:29092
         kafka-topics --create --if-not-exists --topic payment-requests --partitions 3 --replication-factor 1 --bootstrap-server kafka:29092
         kafka-topics --create --if-not-exists --topic payment-results --partitions 3 --replication-factor 1 --bootstrap-server kafka:29092

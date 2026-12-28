@@ -1,8 +1,8 @@
 # AI Hiring Agent - Persistence and Recovery Design
 
-> Status: **Design recorded; AH-10.1/10.2 negotiation transition persistence implemented.**
+> Status: **AH-10.1–10.3 negotiation transition persistence and dispatch implemented.**
 >
-> AH-10 outbox dispatch and consumers, and AH-21 booking conversion,
+> AH-10 consumers, and AH-21 booking conversion,
 > transactions, slot claims, and deployment changes remain planned.
 >
 > References: [spec sections 15-16](AI_HIRING_AGENT_SPEC.md#15-events-and-resumption)
@@ -109,7 +109,7 @@ expiry, and `wasSent` in the v1 payload. `wasSent` is based solely on stored
 future TaskMaster notification. It does not suppress the domain event itself
 when a requester cancels or an unsent record expires. A later requester
 revision is another `NEGOTIATION_OFFERED` event with a new offer revision and
-event ID; it never changes `FirstSentAtUtc`. No existing records are backfilled.
+event ID; it never changes `FirstSentAtUtc`. No historical events are synthesized.
 
 Generate candidate event/offer IDs once per logical attempt and reuse them on
 driver retries. After a successful but unacknowledged write, resolve the receipt
@@ -127,10 +127,31 @@ before publishing, so an event is not sent from state that can still roll back.
 Keep committed event payloads and offer history intact; do not add a TTL index
 to negotiations.
 
+Calendar polls the partial `negotiation_dispatch_due` index in bounded batches.
+`NextDispatchAtUtc` is absent on negotiations with no undelivered events. It
+represents when the oldest pending event can be claimed, the current retry
+deadline, or the current lease expiry when a lease token is present. Appends
+initialize a missing timestamp in the same write but never shorten a lease or
+retry delay. Kafka confirmation permits a fenced write that marks only the
+oldest entry delivered, then schedules the next pending entry or removes the
+timestamp if drained. MongoDB time governs lease acquisition, renewal and
+acknowledgment; keep worker and database clocks synchronized for timely polling.
+
+For rollout, provision `negotiation-events` (Compose `kafka-init` does this)
+and stop old Calendar writers before starting this version. Old writers do not
+maintain the scheduling field. Before polling, each worker startup runs an
+idempotent recovery pass that schedules negotiations already holding
+undelivered entries but missing the timestamp. This pass can scan the
+collection; normal polls never run it. After restoring such older data,
+restart Calendar to rerun recovery. Recovery never rewrites an envelope or
+resends an entry already marked delivered.
+
 Publishing and recording delivery cannot be one MongoDB/Kafka transaction.
 Delivery is therefore at least once: a crash after publish but before delivery
 acknowledgment can cause the same event to be published again. Preserve its ID,
-key, payload, and `traceparent` on retry. AI consumers deduplicate by `eventId`;
+key, payload, and `traceparent` on retry. An in-flight Kafka send can also finish
+after a worker loses its lease; fencing prevents a stale MongoDB acknowledgment,
+not a late duplicate on the broker. AI consumers deduplicate by `eventId`;
 notification consumers deduplicate by `(eventId, recipient)`. AI resumption
 re-fetches authoritative state, so duplicate or stale wake-ups cannot rewind a run.
 `negotiationVersion` remains the current offer revision and can repeat across

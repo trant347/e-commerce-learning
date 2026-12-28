@@ -26,7 +26,7 @@ namespace calendar_service.Tests
         }
     }
 
-    public class NegotiationRepositoryMongoIntegrationTests : IAsyncLifetime
+    public partial class NegotiationRepositoryMongoIntegrationTests : IAsyncLifetime
     {
         private IMongoClient _client = null!;
         private IMongoDatabase _database = null!;
@@ -318,7 +318,7 @@ namespace calendar_service.Tests
             using var cursor = await _database.GetCollection<Negotiation>("Negotiation").Indexes.ListAsync();
             var indexes = await cursor.ToListAsync();
 
-            Assert.Equal(5, indexes.Count);
+            Assert.Equal(6, indexes.Count);
             Assert.Contains(indexes, index => index["key"].AsBsonDocument.Equals(
                 new BsonDocument { { "RequesterUsername", 1 }, { "CreatedAt", -1 }, { "_id", -1 } }));
             Assert.Contains(indexes, index => index["key"].AsBsonDocument.Equals(
@@ -330,6 +330,9 @@ namespace calendar_service.Tests
             Assert.Equal(new BsonDocument("ActionReceipts.Key", 1), receipts["key"].AsBsonDocument);
             Assert.True(receipts["unique"].AsBoolean);
             Assert.True(receipts["sparse"].AsBoolean);
+            var dispatch = Assert.Single(indexes, index => index["name"] == "negotiation_dispatch_due");
+            Assert.Equal(new BsonDocument { { DispatchTime, 1 }, { "_id", 1 } }, dispatch["key"].AsBsonDocument);
+            Assert.Equal(new BsonDocument(DispatchTime, new BsonDocument("$exists", true)), dispatch["partialFilterExpression"]);
             Assert.All(indexes.Where(index => index["name"] != "_id_" && index != receipts),
                 index => Assert.False(index.GetValue("unique", false).AsBoolean));
         }
@@ -801,7 +804,7 @@ namespace calendar_service.Tests
                 var entry = AssertTransitionEvent(updated,
                     status == Negotiation.StatusCountered ? "NEGOTIATION_COUNTERED" : "NEGOTIATION_OFFERED",
                     wasSent: false);
-                ExpectAppendedEvent(expected, entry);
+                ExpectAppendedEvent(expected, updated, entry);
                 Assert.Equal(expected, await RawAsync(current.Id));
                 current = updated;
             }
@@ -991,7 +994,7 @@ namespace calendar_service.Tests
                 var expected = before.DeepClone().AsBsonDocument;
                 expected["Status"] = Negotiation.StatusAgreed;
                 expected["UpdatedAt"] = new BsonDateTime(updated.UpdatedAt);
-                ExpectAppendedEvent(expected, AssertTransitionEvent(updated, "NEGOTIATION_AGREED", wasSent: false));
+                ExpectAppendedEvent(expected, updated, AssertTransitionEvent(updated, "NEGOTIATION_AGREED", wasSent: false));
                 Assert.Equal(expected, await RawAsync(current.Id));
             }
         }
@@ -1027,7 +1030,7 @@ namespace calendar_service.Tests
                 var expected = before.DeepClone().AsBsonDocument;
                 expected["Status"] = winner.Status;
                 expected["UpdatedAt"] = new BsonDateTime(winner.UpdatedAt);
-                ExpectAppendedEvent(expected, AssertTransitionEvent(winner,
+                ExpectAppendedEvent(expected, winner, AssertTransitionEvent(winner,
                     winner.Status == Negotiation.StatusAgreed ? "NEGOTIATION_AGREED" : "NEGOTIATION_DECLINED",
                     wasSent: false));
                 Assert.Equal(expected, await RawAsync(current.Id));
@@ -1151,7 +1154,7 @@ namespace calendar_service.Tests
             expected["ExpiresAt"] = new BsonDateTime(fresh);
             expected["UpdatedAt"] = new BsonDateTime(updated.UpdatedAt);
             expected["FirstSentAtUtc"] = expected["UpdatedAt"];
-            expected["PendingEvents"] = new BsonArray { entry.ToBsonDocument() };
+            ExpectAppendedEvent(expected, updated, entry);
             Assert.Equal(expected, await RawAsync(current.Id));
             Assert.Equal(current.Offers[0], Assert.Single(updated.Offers));
             Assert.Null(await Repository().TryMarkSentAsync(current.Id, 1, current.Status, fresh));
@@ -1229,7 +1232,7 @@ namespace calendar_service.Tests
             agreed["Status"] = Negotiation.StatusAgreed;
             agreed["UpdatedAt"] = new BsonDateTime(agreement.UpdatedAtUtc);
             var storedAgreement = Assert.IsType<Negotiation>(await Repository().GetByIdAsync(original.Id));
-            ExpectAppendedEvent(agreed, AssertTransitionEvent(storedAgreement, "NEGOTIATION_AGREED", wasSent: true));
+            ExpectAppendedEvent(agreed, storedAgreement, AssertTransitionEvent(storedAgreement, "NEGOTIATION_AGREED", wasSent: true));
             Assert.Equal(agreed, await RawAsync(original.Id));
 
             var staleStatus = await Assert.ThrowsAsync<NegotiationDomainException>(() => controller.Decline(
@@ -1379,7 +1382,7 @@ namespace calendar_service.Tests
             var expected = before.DeepClone().AsBsonDocument;
             expected["Status"] = winner.Status;
             expected["UpdatedAt"] = new BsonDateTime(winner.UpdatedAt);
-            ExpectAppendedEvent(expected, AssertTransitionEvent(winner,
+            ExpectAppendedEvent(expected, winner, AssertTransitionEvent(winner,
                 winner.Status == Negotiation.StatusAgreed ? "NEGOTIATION_AGREED" : "NEGOTIATION_CANCELLED",
                 wasSent: false));
             Assert.Equal(expected, await RawAsync(original.Id));
@@ -1403,7 +1406,7 @@ namespace calendar_service.Tests
             var expected = before.DeepClone().AsBsonDocument;
             expected["Status"] = Negotiation.StatusExpired;
             expected["UpdatedAt"] = new BsonDateTime(expired.UpdatedAt);
-            ExpectAppendedEvent(expected, AssertTransitionEvent(expired, "NEGOTIATION_EXPIRED", wasSent: false));
+            ExpectAppendedEvent(expected, expired, AssertTransitionEvent(expired, "NEGOTIATION_EXPIRED", wasSent: false));
             Assert.Equal(expected, await RawAsync(current.Id));
 
             var slot = new DateTime(2027, 1, 10, 9, 0, 0, DateTimeKind.Utc);
@@ -1535,11 +1538,14 @@ namespace calendar_service.Tests
             return entry;
         }
 
-        private static void ExpectAppendedEvent(BsonDocument expected, NegotiationOutboxEntry entry)
+        private static void ExpectAppendedEvent(BsonDocument expected, Negotiation updated, NegotiationOutboxEntry entry)
         {
             if (!expected.Contains("PendingEvents"))
                 expected["PendingEvents"] = new BsonArray();
             expected["PendingEvents"].AsBsonArray.Add(entry.ToBsonDocument());
+            Assert.NotNull(updated.NextDispatchAtUtc);
+            if (!expected.Contains(DispatchTime))
+                expected[DispatchTime] = new BsonDateTime(updated.NextDispatchAtUtc.Value);
         }
 
         private NegotiationService ServiceAt(DateTime utcNow)
@@ -1599,11 +1605,11 @@ namespace calendar_service.Tests
             public override DateTimeOffset GetUtcNow() => new(utcNow);
         }
 
-        private NegotiationRepository Repository()
+        private NegotiationRepository Repository(IMongoDatabase? observedDatabase = null)
         {
             var database = new Mock<IMongoDBService>();
             database.Setup(d => d.GetCollection<Negotiation>("Negotiation"))
-                .Returns(_database.GetCollection<Negotiation>("Negotiation"));
+                .Returns((observedDatabase ?? _database).GetCollection<Negotiation>("Negotiation"));
             return new NegotiationRepository(database.Object);
         }
 
