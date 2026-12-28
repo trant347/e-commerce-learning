@@ -36,7 +36,7 @@ public sealed record NegotiationEventV1(
         {
             StrictUtf8.GetCharCount(body);
             using var document = JsonDocument.Parse(body);
-            return Decode(key, document.RootElement);
+            return ValidateAndReadEvent(key, document.RootElement);
         }
         catch (DecoderFallbackException ex)
         {
@@ -48,7 +48,7 @@ public sealed record NegotiationEventV1(
         }
     }
 
-    private static NegotiationEventV1 Decode(byte[]? key, JsonElement root)
+    private static NegotiationEventV1 ValidateAndReadEvent(byte[]? key, JsonElement root)
     {
         if (root.ValueKind != JsonValueKind.Object)
             throw new JsonException("Negotiation event must be an object.");
