@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Calendar NEGOTIATION_OFFERED v1",
-  "description": "The first send of an existing negotiation. Use negotiationId as the message key and carry traceparent separately in the message headers.",
+  "title": "Calendar negotiation events v1",
+  "description": "Use negotiationId as the message key and carry traceparent separately in the message headers.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -10,7 +10,12 @@
   ],
   "properties": {
     "eventId": { "type": "string", "format": "uuid" },
-    "eventType": { "const": "NEGOTIATION_OFFERED" },
+    "eventType": {
+      "enum": [
+        "NEGOTIATION_OFFERED", "NEGOTIATION_COUNTERED", "NEGOTIATION_AGREED",
+        "NEGOTIATION_DECLINED", "NEGOTIATION_EXPIRED", "NEGOTIATION_CANCELLED"
+      ]
+    },
     "schemaVersion": { "const": 1 },
     "occurredAt": { "$ref": "#/$defs/utcDateTime" },
     "negotiationId": { "type": "string", "pattern": "^[0-9a-f]{24}$" },
@@ -31,10 +36,22 @@
       "required": ["offerId", "expiresAtUtc"],
       "properties": {
         "offerId": { "type": "string", "minLength": 1 },
-        "expiresAtUtc": { "$ref": "#/$defs/utcDateTime" }
+        "expiresAtUtc": { "$ref": "#/$defs/utcDateTime" },
+        "wasSent": {
+          "description": "Positive first-send evidence from the stored aggregate. False includes unknown legacy history; do not notify the TaskMaster.",
+          "type": "boolean"
+        }
       }
     }
   },
+  "if": {
+    "properties": {
+      "eventType": { "const": "NEGOTIATION_OFFERED" },
+      "negotiationVersion": { "const": 1 }
+    }
+  },
+  "then": { "properties": { "payload": { "not": { "required": ["wasSent"] } } } },
+  "else": { "properties": { "payload": { "required": ["wasSent"] } } },
   "$defs": {
     "utcDateTime": { "type": "string", "format": "date-time", "pattern": "Z$" }
   }

@@ -876,14 +876,20 @@ Persist each state transition, its stable event ID, and outbox payload atomicall
 
 Consumers disable auto-commit and commit only after durable processing or deliberate dead-letter handling. Retryable failures leave or rewind the offset. Unsupported schema versions and malformed envelopes produce explicit errors and follow the dead-letter policy, not a success-shaped skip.
 
-The [AH-05.5 persistence design](AI_HIRING_AGENT_PERSISTENCE_DESIGN.md#2-ah-10-transition-and-embedded-event-outbox)
+The [persistence design](AI_HIRING_AGENT_PERSISTENCE_DESIGN.md#2-ah-10-transition-and-embedded-event-outbox)
 defines the single-document transition/outbox boundary and dispatch recovery.
-AH-10.1 persists the first `NEGOTIATION_OFFERED` event when an initial offer is
-sent, not while it is an unsent draft. The Calendar-owned
-[v1 schema](../calendar-service/Contracts/NegotiationEvents/offered.v1.schema.json)
+AH-10.1/10.2 persist the events from initial send, subsequent offer revisions,
+agreement, decline, expiry, and cancellation. Creating a draft or requesting
+approval produces no event. The Calendar-owned
+[v1 schema](../calendar-service/Contracts/NegotiationEvents/negotiation-event.v1.schema.json)
 and [shared fixtures](../calendar-service/Contracts/NegotiationEvents/fixtures)
-cover this event only. Kafka delivery, consumer wiring, and other transitions
-remain part of the rest of AH-10.
+cover these transitions. Revision and status-change payloads carry `wasSent`,
+derived from positive `FirstSentAtUtc` evidence. Even if a cancellation or
+expiry event exists, a notification must not be sent to the TaskMaster when
+`wasSent` is false, including unknown legacy history. The unchanged initial
+`NEGOTIATION_OFFERED` v1 payload has no `wasSent` field: that event is itself
+committed only when the aggregate crosses the first-send boundary. Kafka
+delivery and consumer wiring remain part of the rest of AH-10.
 
 ---
 

@@ -7,7 +7,7 @@ public sealed class ApprovedCancellation
 
     internal ApprovedCancellation(
         string actor, string actionId, string negotiationId, int expectedOfferVersion,
-        string expectedStatus, DateTime expiresAtUtc)
+        string expectedStatus, DateTime expiresAtUtc, string? agentRunId)
     {
         Actor = actor;
         ActionId = actionId;
@@ -15,6 +15,7 @@ public sealed class ApprovedCancellation
         ExpectedOfferVersion = expectedOfferVersion;
         ExpectedStatus = expectedStatus;
         ExpiresAtUtc = expiresAtUtc;
+        AgentRunId = agentRunId;
     }
 
     public string Actor { get; }
@@ -23,4 +24,5 @@ public sealed class ApprovedCancellation
     public int ExpectedOfferVersion { get; }
     public string ExpectedStatus { get; }
     public DateTime ExpiresAtUtc { get; }
+    internal string? AgentRunId { get; }
 }

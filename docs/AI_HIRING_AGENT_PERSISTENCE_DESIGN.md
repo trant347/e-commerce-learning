@@ -1,8 +1,8 @@
 # AI Hiring Agent - Persistence and Recovery Design
 
-> Status: **Design recorded; AH-10.1 first-offer persistence implemented.**
+> Status: **Design recorded; AH-10.1/10.2 negotiation transition persistence implemented.**
 >
-> The other AH-10 transitions, outbox dispatch, and AH-21 booking conversion,
+> AH-10 outbox dispatch and consumers, and AH-21 booking conversion,
 > transactions, slot claims, and deployment changes remain planned.
 >
 > References: [spec sections 15-16](AI_HIRING_AGENT_SPEC.md#15-events-and-resumption)
@@ -35,7 +35,7 @@ escrow operation is part of conversion.
 
 ## 2. AH-10: transition and embedded event outbox
 
-Use an embedded negotiation outbox, provisionally `PendingEvents`. Each entry
+Use the embedded negotiation outbox `PendingEvents`. Each entry
 contains the immutable AH-10 event envelope/payload and separate mutable dispatch
 metadata. Store the stable `eventId`, UTC occurrence time, Kafka key
 (`negotiationId`), and applicable correlation metadata with the transition.
@@ -49,13 +49,12 @@ followed by an outbox insert:
 | Unsent draft creation | Negotiation, revision 1, current-offer fields and initial state; no event |
 | Initial offer send | `OFFERED`, first-send marker, refreshed aggregate expiry, update time, and one `NEGOTIATION_OFFERED` outbox entry; approved sends also save the action receipt |
 | Offer append | Expected ID/version/status and existing history/cap guards; push the next revision and its event; advance pointer, version, status, expiration, and timestamp |
-| Status-only change | Expected ID/version/status; change status/timestamp and append its event without changing terms, history, or offer version |
+| Agreement, decline, cancellation, expiry | Expected ID/version/status; change status/timestamp and append its event without changing terms, history, or offer version |
+| Request approval | Status and update time only; no event |
 
-AH-10 must extend or replace the current write primitives at its application
-boundary so an event-producing operation cannot commit without its outbox entry.
-Do not call the existing primitive and enqueue the event afterward. A rejected
-precondition or invalid transition writes neither business state nor event.
-No-op status requests do not create events.
+The guarded writes commit each event with its transition; there is no
+follow-up enqueue. A rejected precondition or invalid transition writes
+neither business state nor event. No-op requests do not create events.
 
 Use acknowledged, journaled writes for these boundaries; on a replica set use
 majority write concern as well. Never dispatch an event from an unacknowledged
@@ -63,9 +62,10 @@ in-memory result. Resolve uncertain writes with a primary receipt lookup, using
 majority read concern on a replica set.
 
 When AH-09 supplies an actor-scoped action/idempotency key, include its successful
-mutation receipt and canonical argument fingerprint in this same insert/update.
-A replay returns the persisted result and event IDs; different arguments under
-the same key are rejected. For initial creation, enforce key uniqueness across
+mutation receipt, its event ID, and canonical argument fingerprint in this same
+insert/update. A matching replay resolves the same receipt (and event ID) and
+returns the existing MCP result; different arguments under the same key are
+rejected. For initial creation, enforce key uniqueness across
 negotiations with a unique sparse multikey index on a scalar, actor-scoped receipt
 key. Also guard against duplicate keys inside one document: multikey uniqueness
 alone does not enforce that. A losing create reloads the committed receipt
@@ -75,15 +75,14 @@ The AH-09 approved cancellation slice uses this index across existing
 negotiations as well. The same update checks exact requester, offer version,
 status, offer expiration, and authorization expiration; it saves `CANCELLED`
 and the original result (negotiation ID, offer version, status and update time)
-with the receipt. The fingerprint binds the tool name and the canonical
+with the event and receipt. The fingerprint binds the tool name and the canonical
 negotiation ID, expected offer version, and expected status. Receipts do not
 store either credential or appear in requester/TaskMaster REST responses.
-Cancellation events remain the responsibility of AH-10.
 
 The requester counteroffer handlers share that receipt index and conditional
-write. Accept and decline update only status/timestamp and the receipt. Revise
-also checks the history and revision cap, appends the next immutable offer,
-and updates the current offer pointer, version and expiry in the same write.
+write. Accept and decline update status/timestamp and save the event and receipt.
+Revise also checks the history and revision cap, appends the next immutable
+offer, and updates the current offer pointer, version and expiry in the same write.
 The previous and replacement offers must still be unexpired when the revision
 is saved. A replay requires fresh matching authorization and returns the
 original receipt, not the negotiation's latest state. Cross-tool reuse of an
@@ -103,6 +102,14 @@ tool arguments. `traceparent` is stored separately from the wire envelope.
 A matching approved replay resolves the original receipt without rewriting the
 send marker, expiry, or event. The fingerprint binds the tool, canonical ID,
 expected version/status, and normalized fresh expiry.
+
+Subsequent revisions and status changes carry the current offer ID, aggregate
+expiry, and `wasSent` in the v1 payload. `wasSent` is based solely on stored
+`FirstSentAtUtc`, is false for unsent or unknown legacy state, and must gate any
+future TaskMaster notification. It does not suppress the domain event itself
+when a requester cancels or an unsent record expires. A later requester
+revision is another `NEGOTIATION_OFFERED` event with a new offer revision and
+event ID; it never changes `FirstSentAtUtc`. No existing records are backfilled.
 
 Generate candidate event/offer IDs once per logical attempt and reuse them on
 driver retries. After a successful but unacknowledged write, resolve the receipt

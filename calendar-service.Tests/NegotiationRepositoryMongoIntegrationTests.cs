@@ -343,7 +343,7 @@ namespace calendar_service.Tests
             await using var app = await CancelNegotiationMcpTests.StartAsync(repository);
 
             var attempts = await Task.WhenAll(Enumerable.Range(0, 3)
-                .Select(_ => CancelNegotiationMcpTests.CallAsync(app, negotiation.Id)));
+                .Select(_ => CancelNegotiationMcpTests.CallAsync(app, negotiation.Id, agentRunId: "cancel-run")));
             Assert.All(attempts, attempt => Assert.NotEqual(true, attempt.IsError));
             var original = attempts[0].StructuredContent!.Value;
             Assert.Equal(negotiation.Id, original.GetProperty("negotiationId").GetString());
@@ -356,9 +356,16 @@ namespace calendar_service.Tests
             var receipt = Assert.Single(stored.ActionReceipts!);
             Assert.Equal(stored.UpdatedAt, receipt.Result.UpdatedAtUtc);
             Assert.Single(stored.Offers);
+            var entry = AssertTransitionEvent(stored, "NEGOTIATION_CANCELLED", wasSent: false);
+            Assert.Single(stored.PendingEvents!);
+            Assert.Equal(entry.Envelope.EventId, receipt.EventId);
+            Assert.Equal("action-1", entry.Envelope.ActionId);
+            Assert.Equal("cancel-run", entry.Envelope.AgentRunId);
+            Assert.Null(await repository.GetForTaskMasterAsync(negotiation.Id, negotiation.TaskMasterUsername));
 
             await _database.GetCollection<Negotiation>("Negotiation").UpdateOneAsync(
                 n => n.Id == negotiation.Id, Builders<Negotiation>.Update.Set(n => n.UpdatedAt, stored.UpdatedAt.AddMinutes(1)));
+            var beforeReplay = await RawAsync(negotiation.Id);
             var replay = await CancelNegotiationMcpTests.CallAsync(app, negotiation.Id);
             Assert.Equal(original.GetRawText(), replay.StructuredContent!.Value.GetRawText());
             var changed = await CancelNegotiationMcpTests.CallAsync(app, negotiation.Id, status: Negotiation.StatusCancelled);
@@ -366,6 +373,7 @@ namespace calendar_service.Tests
             foreach (var invalid in new[] { "missing", "expired", "status" })
                 Assert.Equal("UNAUTHORIZED", CancelNegotiationMcpTests.ReadCode(
                     await CancelNegotiationMcpTests.CallAsync(app, negotiation.Id, invalid: invalid)));
+            Assert.Equal(beforeReplay, await RawAsync(negotiation.Id));
         }
 
         [MongoNegotiationFact]
@@ -409,6 +417,7 @@ namespace calendar_service.Tests
                 var stored = await repository.GetByIdAsync(original.Id);
                 Assert.Equal(original.Status, stored!.Status);
                 Assert.Null(stored.ActionReceipts);
+                Assert.Null(stored.PendingEvents);
             }
         }
 
@@ -432,14 +441,16 @@ namespace calendar_service.Tests
             synchronized.Setup(r => r.GetActionReceiptAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
                 .Returns(repository.GetActionReceiptAsync);
             synchronized.Setup(r => r.TryCommitApprovedStatusAsync(It.IsAny<string>(), It.IsAny<int>(),
-                    It.IsAny<string>(), It.IsAny<DateTime>(), It.IsAny<NegotiationActionReceipt>(), It.IsAny<CancellationToken>()))
+                    It.IsAny<string>(), It.IsAny<DateTime>(), It.IsAny<NegotiationActionReceipt>(),
+                    It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
                 .Returns(async (string actor, int version, string status, DateTime expiry,
-                    NegotiationActionReceipt receipt, CancellationToken token) =>
+                    NegotiationActionReceipt receipt, string actionId, string? agentRunId, CancellationToken token) =>
                 {
                     if (Interlocked.Increment(ref ready) == 2)
                         bothReady.SetResult();
                     await bothReady.Task.WaitAsync(token);
-                    return await repository.TryCommitApprovedStatusAsync(actor, version, status, expiry, receipt, token);
+                    return await repository.TryCommitApprovedStatusAsync(
+                        actor, version, status, expiry, receipt, actionId, agentRunId, token);
                 });
             await using var app = await CancelNegotiationMcpTests.StartAsync(synchronized.Object);
 
@@ -452,9 +463,10 @@ namespace calendar_service.Tests
             var winner = await repository.GetByIdAsync(winnerId!);
             var loser = await repository.GetByIdAsync(winnerId == first.Id ? second.Id : first.Id);
             Assert.Equal(Negotiation.StatusCancelled, winner!.Status);
-            Assert.Single(winner.ActionReceipts!);
+            Assert.Equal(Assert.Single(winner.PendingEvents!).Envelope.EventId, Assert.Single(winner.ActionReceipts!).EventId);
             Assert.Equal(Negotiation.StatusDraft, loser!.Status);
             Assert.Null(loser.ActionReceipts);
+            Assert.Null(loser.PendingEvents);
             Assert.NotEqual(true, (await CancelNegotiationMcpTests.CallAsync(app, otherActor.Id, actor: "other")).IsError);
         }
 
@@ -462,7 +474,7 @@ namespace calendar_service.Tests
         public async Task InitialSend_AtomicallyMakesTheDraftVisibleAndReplaysWithoutChangingIt()
         {
             var repository = Repository();
-            var created = DateTime.UtcNow.Date.AddDays(-1);
+            var created = DateTime.UtcNow.Date.AddDays(-1).AddHours(12);
             var original = InitialNegotiation(status: Negotiation.StatusAwaitingRequesterApproval,
                 createdAtUtc: created, expiresAt: created.AddHours(1));
             await repository.CreateAsync(original);
@@ -584,12 +596,12 @@ namespace calendar_service.Tests
                 .ReturnsAsync(new List<Booking>());
             await using var app = await NegotiationOfferMcpTests.StartAsync(repository, bookings.Object);
             var terms = NegotiationOfferMcpTests.ProposedTerms();
-            foreach (var (operation, authorization, status) in new[]
+            foreach (var (operation, authorization, status, eventType) in new[]
             {
-                (NegotiationOfferMcpTests.Revise, "policy_authorized", Negotiation.StatusOffered),
-                (NegotiationOfferMcpTests.Accept, "approved", Negotiation.StatusAgreed),
-                (NegotiationOfferMcpTests.Decline, "pre_authorized", Negotiation.StatusDeclined),
-                (NegotiationOfferMcpTests.Decline, "approved", Negotiation.StatusDeclined)
+                (NegotiationOfferMcpTests.Revise, "policy_authorized", Negotiation.StatusOffered, "NEGOTIATION_OFFERED"),
+                (NegotiationOfferMcpTests.Accept, "approved", Negotiation.StatusAgreed, "NEGOTIATION_AGREED"),
+                (NegotiationOfferMcpTests.Decline, "pre_authorized", Negotiation.StatusDeclined, "NEGOTIATION_DECLINED"),
+                (NegotiationOfferMcpTests.Decline, "approved", Negotiation.StatusDeclined, "NEGOTIATION_DECLINED")
             })
             {
                 var original = await CreateAtVersionAsync(2, DateTime.UtcNow);
@@ -614,6 +626,11 @@ namespace calendar_service.Tests
                 var receipt = Assert.Single(stored.ActionReceipts!);
                 Assert.Equal(stored.Status, receipt.Result.Status);
                 Assert.Equal(stored.UpdatedAt, receipt.Result.UpdatedAtUtc);
+                var entry = AssertTransitionEvent(stored, eventType, wasSent: false);
+                Assert.Equal(original.PendingEvents!.Count + 1, stored.PendingEvents!.Count);
+                Assert.Equal(entry.Envelope.EventId, receipt.EventId);
+                Assert.Equal(actionId, entry.Envelope.ActionId);
+                Assert.Equal("offer-run", entry.Envelope.AgentRunId);
                 if (revise)
                 {
                     var appended = stored.Offers[2];
@@ -657,7 +674,7 @@ namespace calendar_service.Tests
 
                 Task<ModelContextProtocol.Protocol.CallToolResult> Call(Action<Dictionary<string, object?>>? alter = null) =>
                     NegotiationOfferMcpTests.CallAsync(app, operation, original.Id, actionId: actionId,
-                        authorization: authorization, terms: terms, alter: alter);
+                        authorization: authorization, terms: terms, alter: alter, agentRunId: "offer-run");
             }
             bookings.Verify(b => b.GetOccupiedBookingsAsync(It.IsAny<string>(), It.IsAny<DateTime>(),
                 It.IsAny<DateTime>(), It.IsAny<CancellationToken>()), Times.AtLeast(2));
@@ -695,6 +712,10 @@ namespace calendar_service.Tests
             Assert.Equal(stored.Status == Negotiation.StatusOffered ? 3 : 2, stored.Offers.Count);
             Assert.Equal(stored.Status == Negotiation.StatusOffered ? "requester:revise" : "requester:accept",
                 Assert.Single(stored.ActionReceipts!).Key);
+            Assert.Equal(original.PendingEvents!.Count + 1, stored.PendingEvents!.Count);
+            var entry = AssertTransitionEvent(stored,
+                stored.Status == Negotiation.StatusOffered ? "NEGOTIATION_OFFERED" : "NEGOTIATION_AGREED", wasSent: false);
+            Assert.Equal(entry.Envelope.EventId, Assert.Single(stored.ActionReceipts!).EventId);
         }
 
         [MongoNegotiationFact]
@@ -705,6 +726,9 @@ namespace calendar_service.Tests
             var countered = await CreateAtVersionAsync(2, now);
             var capped = await CreateAtVersionAsync(6, now);
             var expired = await CreateAtVersionAsync(2, now.AddDays(-2));
+            var before = new Dictionary<string, BsonDocument>();
+            foreach (var original in new[] { countered, capped, expired })
+                before.Add(original.Id, await RawAsync(original.Id));
             var bookings = new Mock<IBookingService>(MockBehavior.Strict);
             bookings.Setup(b => b.GetOccupiedBookingsAsync(
                     It.IsAny<string>(), It.IsAny<DateTime>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
@@ -734,7 +758,7 @@ namespace calendar_service.Tests
             Assert.Equal("OFFER_EXPIRED", CancelNegotiationMcpTests.ReadCode(
                 await NegotiationOfferMcpTests.CallAsync(app, NegotiationOfferMcpTests.Decline, expired.Id)));
             foreach (var original in new[] { countered, capped, expired })
-                Assert.Equal(original.ToBsonDocument(), await RawAsync(original.Id));
+                Assert.Equal(before[original.Id], await RawAsync(original.Id));
 
             var declined = await NegotiationOfferMcpTests.CallAsync(app, NegotiationOfferMcpTests.Decline, capped.Id, version: 6);
             Assert.NotEqual(true, declined.IsError);
@@ -774,6 +798,10 @@ namespace calendar_service.Tests
                 expected["Status"] = status;
                 expected["ExpiresAt"] = new BsonDateTime(offer.ExpiresAt);
                 expected["UpdatedAt"] = new BsonDateTime(updated.UpdatedAt);
+                var entry = AssertTransitionEvent(updated,
+                    status == Negotiation.StatusCountered ? "NEGOTIATION_COUNTERED" : "NEGOTIATION_OFFERED",
+                    wasSent: false);
+                ExpectAppendedEvent(expected, entry);
                 Assert.Equal(expected, await RawAsync(current.Id));
                 current = updated;
             }
@@ -822,6 +850,8 @@ namespace calendar_service.Tests
                 Assert.Equal(initialVersion + 1, stored.Offers.Count);
                 Assert.Contains(stored.CurrentOfferId, new[] { firstOffer.OfferId, secondOffer.OfferId });
                 Assert.Equal(original.Offers.ToArray(), stored.Offers.Take(initialVersion).ToArray());
+                Assert.Equal((original.PendingEvents?.Count ?? 0) + 1, stored.PendingEvents!.Count);
+                AssertTransitionEvent(stored, "NEGOTIATION_COUNTERED", wasSent: false);
                 Assert.Equal(winner.ToBsonDocument(), stored.ToBsonDocument());
             }
         }
@@ -941,7 +971,7 @@ namespace calendar_service.Tests
         }
 
         [MongoNegotiationFact]
-        public async Task TryUpdateStatus_OnlyChangesStatusAndTimestampIncludingAtOfferSix()
+        public async Task TryUpdateStatus_ChangesStatusAndTimestampAndAppendsEventIncludingAtOfferSix()
         {
             foreach (var version in new[] { 1, 6 })
             {
@@ -961,6 +991,7 @@ namespace calendar_service.Tests
                 var expected = before.DeepClone().AsBsonDocument;
                 expected["Status"] = Negotiation.StatusAgreed;
                 expected["UpdatedAt"] = new BsonDateTime(updated.UpdatedAt);
+                ExpectAppendedEvent(expected, AssertTransitionEvent(updated, "NEGOTIATION_AGREED", wasSent: false));
                 Assert.Equal(expected, await RawAsync(current.Id));
             }
         }
@@ -996,6 +1027,9 @@ namespace calendar_service.Tests
                 var expected = before.DeepClone().AsBsonDocument;
                 expected["Status"] = winner.Status;
                 expected["UpdatedAt"] = new BsonDateTime(winner.UpdatedAt);
+                ExpectAppendedEvent(expected, AssertTransitionEvent(winner,
+                    winner.Status == Negotiation.StatusAgreed ? "NEGOTIATION_AGREED" : "NEGOTIATION_DECLINED",
+                    wasSent: false));
                 Assert.Equal(expected, await RawAsync(current.Id));
             }
         }
@@ -1083,7 +1117,9 @@ namespace calendar_service.Tests
                 Assert.Equal(offer, winner.Offers[1]);
                 Assert.Equal(offer.OfferId, winner.CurrentOfferId);
             }
-            Assert.Equal(winner.ToBsonDocument(), await RawAsync(current.Id));
+            Assert.Single(winner.PendingEvents!);
+            var stored = Assert.IsType<Negotiation>(await Repository().GetByIdAsync(current.Id));
+            Assert.Equal(winner.ToBsonDocument(), stored.ToBsonDocument());
         }
 
         [MongoNegotiationFact]
@@ -1141,12 +1177,18 @@ namespace calendar_service.Tests
                 new ProposeOfferRequest(slot.Date.AddHours(13), 2, 55m, "USD", slot.AddHours(-2)));
             var revised = await service.ReviseOfferAsync(initial.Id, initial.RequesterUsername, 2, counter.Status,
                 new ProposeOfferRequest(slot.Date.AddHours(13), 2, 50m, "USD", slot.AddHours(-2)));
-            await service.CancelAsync(initial.Id, initial.RequesterUsername, 3, revised.Status);
+            var cancelled = await service.CancelAsync(initial.Id, initial.RequesterUsername, 3, revised.Status);
 
             var closed = Assert.Single(await repository.ListForTaskMasterAsync(initial.TaskMasterUsername));
             Assert.Equal(Negotiation.StatusCancelled, closed.Status);
             Assert.Equal(sent.FirstSentAtUtc, closed.FirstSentAtUtc);
-            Assert.Equal(Assert.Single(sent.PendingEvents!), Assert.Single(closed.PendingEvents!));
+            Assert.Equal(Assert.Single(sent.PendingEvents!), closed.PendingEvents![0]);
+            Assert.Equal(new[] { "NEGOTIATION_OFFERED", "NEGOTIATION_COUNTERED", "NEGOTIATION_OFFERED", "NEGOTIATION_CANCELLED" },
+                closed.PendingEvents!.Select(entry => entry.Envelope.EventType));
+            Assert.Equal(4, closed.PendingEvents!.Select(entry => entry.Envelope.EventId).Distinct().Count());
+            AssertTransitionEvent(counter, "NEGOTIATION_COUNTERED", wasSent: true);
+            AssertTransitionEvent(revised, "NEGOTIATION_OFFERED", wasSent: true);
+            AssertTransitionEvent(cancelled, "NEGOTIATION_CANCELLED", wasSent: true);
             Assert.Equal(new[] { 1, 2, 3 }, closed.Offers.Select(offer => offer.Version));
             Assert.Equal(initial.Offers[0], closed.Offers[0]);
         }
@@ -1186,6 +1228,8 @@ namespace calendar_service.Tests
             var agreed = beforeAccept.DeepClone().AsBsonDocument;
             agreed["Status"] = Negotiation.StatusAgreed;
             agreed["UpdatedAt"] = new BsonDateTime(agreement.UpdatedAtUtc);
+            var storedAgreement = Assert.IsType<Negotiation>(await Repository().GetByIdAsync(original.Id));
+            ExpectAppendedEvent(agreed, AssertTransitionEvent(storedAgreement, "NEGOTIATION_AGREED", wasSent: true));
             Assert.Equal(agreed, await RawAsync(original.Id));
 
             var staleStatus = await Assert.ThrowsAsync<NegotiationDomainException>(() => controller.Decline(
@@ -1227,6 +1271,69 @@ namespace calendar_service.Tests
             Assert.Equal(NegotiationError.OfferExpired, expired.Error);
             Assert.Equal(legacyBefore, await RawAsync(legacy.Id));
             Assert.Equal(sentBefore, await RawAsync(sent.Id));
+        }
+
+        [MongoNegotiationFact]
+        public async Task AcceptAndDecline_RecordTheCurrentOfferForEitherAuthorizedParticipant()
+        {
+            var repository = Repository();
+            foreach (var requesterActs in new[] { false, true })
+            {
+                foreach (var accept in new[] { false, true })
+                {
+                    var now = DateTime.UtcNow.Date;
+                    var original = InitialNegotiation(createdAtUtc: now, firstSentAtUtc: now.AddMinutes(1));
+                    await repository.CreateAsync(original);
+                    var current = requesterActs
+                        ? Assert.IsType<Negotiation>(await repository.TryAppendOfferAsync(
+                            original.Id, 1, original.Status, NextOffer(original), Negotiation.StatusCountered))
+                        : original;
+                    var service = ServiceAt(now.AddHours(1));
+                    var actor = requesterActs ? current.RequesterUsername : current.TaskMasterUsername;
+                    var updated = accept
+                        ? await service.AcceptAsync(current.Id, actor, current.CurrentOfferVersion, current.Status)
+                        : await service.DeclineAsync(current.Id, actor, current.CurrentOfferVersion, current.Status);
+
+                    Assert.Equal(current.FirstSentAtUtc, updated.FirstSentAtUtc);
+                    Assert.Equal(current.Offers, updated.Offers);
+                    Assert.Equal((current.PendingEvents?.Count ?? 0) + 1, updated.PendingEvents!.Count);
+                    var entry = AssertTransitionEvent(updated,
+                        accept ? "NEGOTIATION_AGREED" : "NEGOTIATION_DECLINED", wasSent: true);
+                    Assert.Null(entry.Envelope.ActionId);
+                    Assert.Null(entry.Envelope.AgentRunId);
+                }
+            }
+        }
+
+        [MongoNegotiationFact]
+        public async Task CancelAndExpire_UseFirstSendEvidenceWithoutMakingUnsentRecordsVisible()
+        {
+            var repository = Repository();
+            var now = DateTime.UtcNow.Date;
+            foreach (var (status, sent) in new[]
+            {
+                (Negotiation.StatusDraft, false),
+                (Negotiation.StatusOffered, false),
+                (Negotiation.StatusOffered, true)
+            })
+            {
+                foreach (var expire in new[] { false, true })
+                {
+                    var original = InitialNegotiation(status: status, createdAtUtc: now,
+                        firstSentAtUtc: sent ? now.AddMinutes(1) : null);
+                    await repository.CreateAsync(original);
+                    var cutoff = original.ExpiresAt;
+                    var service = ServiceAt(expire ? cutoff : now.AddHours(1));
+                    var updated = expire
+                        ? await service.ExpireAsync(original.Id, 1, status, cutoff)
+                        : await service.CancelAsync(original.Id, original.RequesterUsername, 1, status);
+
+                    Assert.Single(updated.PendingEvents!);
+                    AssertTransitionEvent(updated, expire ? "NEGOTIATION_EXPIRED" : "NEGOTIATION_CANCELLED", sent);
+                    Assert.Equal(original.FirstSentAtUtc, updated.FirstSentAtUtc);
+                    Assert.Equal(sent, await repository.GetForTaskMasterAsync(original.Id, original.TaskMasterUsername) is not null);
+                }
+            }
         }
 
         [MongoNegotiationFact]
@@ -1272,6 +1379,9 @@ namespace calendar_service.Tests
             var expected = before.DeepClone().AsBsonDocument;
             expected["Status"] = winner.Status;
             expected["UpdatedAt"] = new BsonDateTime(winner.UpdatedAt);
+            ExpectAppendedEvent(expected, AssertTransitionEvent(winner,
+                winner.Status == Negotiation.StatusAgreed ? "NEGOTIATION_AGREED" : "NEGOTIATION_CANCELLED",
+                wasSent: false));
             Assert.Equal(expected, await RawAsync(original.Id));
         }
 
@@ -1293,6 +1403,7 @@ namespace calendar_service.Tests
             var expected = before.DeepClone().AsBsonDocument;
             expected["Status"] = Negotiation.StatusExpired;
             expected["UpdatedAt"] = new BsonDateTime(expired.UpdatedAt);
+            ExpectAppendedEvent(expected, AssertTransitionEvent(expired, "NEGOTIATION_EXPIRED", wasSent: false));
             Assert.Equal(expected, await RawAsync(current.Id));
 
             var slot = new DateTime(2027, 1, 10, 9, 0, 0, DateTimeKind.Utc);
@@ -1364,9 +1475,14 @@ namespace calendar_service.Tests
             if (winner.Status == Negotiation.StatusOffered)
                 AssertOfferedEvent(original, winner, fresh);
             else
-                Assert.Null(winner.PendingEvents);
+            {
+                Assert.Single(winner.PendingEvents!);
+                AssertTransitionEvent(winner, "NEGOTIATION_EXPIRED", wasSent: false);
+                Assert.Null(await Repository().GetForTaskMasterAsync(original.Id, original.TaskMasterUsername));
+            }
             var afterRace = await RawAsync(original.Id);
-            Assert.Equal(winner.ToBsonDocument(), afterRace);
+            var stored = Assert.IsType<Negotiation>(await Repository().GetByIdAsync(original.Id));
+            Assert.Equal(winner.ToBsonDocument(), stored.ToBsonDocument());
 
             var retry = await Assert.ThrowsAsync<NegotiationDomainException>(() => winner.Status == Negotiation.StatusOffered
                 ? Expire(ServiceAt(now)) : Send(ServiceAt(now)));
@@ -1392,8 +1508,38 @@ namespace calendar_service.Tests
             Assert.Equal(original.CurrentOfferId, envelope.Payload.OfferId);
             Assert.Equal(expiry, envelope.Payload.ExpiresAtUtc);
             Assert.Equal(DateTimeKind.Utc, envelope.Payload.ExpiresAtUtc.Kind);
+            Assert.Null(envelope.Payload.WasSent);
             Assert.Null(entry.DispatchedAtUtc);
             return entry;
+        }
+
+        private static NegotiationOutboxEntry AssertTransitionEvent(Negotiation updated, string eventType, bool wasSent)
+        {
+            var entry = Assert.IsAssignableFrom<IReadOnlyList<NegotiationOutboxEntry>>(updated.PendingEvents)[^1];
+            var envelope = entry.Envelope;
+            Assert.True(Guid.TryParse(envelope.EventId, out _));
+            Assert.Equal(eventType, envelope.EventType);
+            Assert.Equal(1, envelope.SchemaVersion);
+            Assert.Equal(updated.Id, entry.Key);
+            Assert.Equal(updated.Id, envelope.NegotiationId);
+            Assert.Equal(updated.RequesterUsername, envelope.RequesterUsername);
+            Assert.Equal(updated.TaskMasterId, envelope.TaskMasterId);
+            Assert.Equal(updated.TaskMasterUsername, envelope.TaskMasterUsername);
+            Assert.Equal(updated.CurrentOfferVersion, envelope.NegotiationVersion);
+            Assert.Equal(updated.UpdatedAt, envelope.OccurredAt);
+            Assert.Equal(DateTimeKind.Utc, envelope.OccurredAt.Kind);
+            Assert.Equal(updated.CurrentOfferId, envelope.Payload.OfferId);
+            Assert.Equal(updated.ExpiresAt, envelope.Payload.ExpiresAtUtc);
+            Assert.Equal(wasSent, envelope.Payload.WasSent);
+            Assert.Null(entry.DispatchedAtUtc);
+            return entry;
+        }
+
+        private static void ExpectAppendedEvent(BsonDocument expected, NegotiationOutboxEntry entry)
+        {
+            if (!expected.Contains("PendingEvents"))
+                expected["PendingEvents"] = new BsonArray();
+            expected["PendingEvents"].AsBsonArray.Add(entry.ToBsonDocument());
         }
 
         private NegotiationService ServiceAt(DateTime utcNow)

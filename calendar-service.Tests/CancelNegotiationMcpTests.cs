@@ -137,7 +137,7 @@ public sealed class CancelNegotiationMcpTests
     internal static async Task<CallToolResult> CallAsync(
         WebApplication app, string id, string actor = "requester", string actionId = "action-1",
         int version = 1, string status = Negotiation.StatusDraft, string? invalid = null,
-        Dictionary<string, object?>? overrideArguments = null)
+        Dictionary<string, object?>? overrideArguments = null, string? agentRunId = null)
     {
         if (invalid == "invalid-action-id")
             actionId = "action:1";
@@ -146,8 +146,10 @@ public sealed class CancelNegotiationMcpTests
             {
                 ["sub"] = actor,
                 ["scope"] = invalid == "read-scope" ? "calendar:negotiations:read" : Scope,
-                ["actionId"] = invalid == "multiple-action-ids" ? new[] { actionId, "another" } : actionId
-            }.Where(pair => pair.Key != "actionId" || invalid != "no-action-id")
+                ["actionId"] = invalid == "multiple-action-ids" ? new[] { actionId, "another" } : actionId,
+                ["agentRunId"] = agentRunId ?? ""
+            }.Where(pair => (pair.Key != "actionId" || invalid != "no-action-id")
+                && (pair.Key != "agentRunId" || agentRunId is not null))
              .ToDictionary(pair => pair.Key, pair => pair.Value));
         var approval = invalid switch
         {
